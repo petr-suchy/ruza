@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -132,6 +133,214 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("inside a Git repository", message)
             os.chdir(self.root)
+
+    def prepare_computer_task(self):
+        self.run_cli("init")
+        text = 'ChatGPT ("Růža")\r\npříliš žluťoučký kůň\n'
+        (self.root / ".ai/task.md").write_bytes(text.encode("utf-8"))
+        (self.root / ".ai/result.md").write_text("old successful result", encoding="utf-8")
+        return text
+
+    def run_computer(self, effect, executable="mock-codex.exe"):
+        # Only Codex is mocked: repository discovery still runs real Git.
+        real_run = subprocess.run
+
+        def dispatch(command, **kwargs):
+            if command[0] == "git":
+                return real_run(command, **kwargs)
+            self.assertEqual(command[0], executable)
+            return effect(command, **kwargs)
+
+        with patch.object(cli.shutil, "which", return_value=executable), \
+                patch.object(cli.subprocess, "run", side_effect=dispatch), \
+                patch.object(cli, "clipboard") as clipboard:
+            outcome = self.run_cli("computer")
+            clipboard.assert_not_called()
+            return outcome
+
+    def test_computer_from_subdirectory_preserves_utf8_and_replaces_result(self):
+        text = self.prepare_computer_task()
+        nested = self.root / "nested"
+        nested.mkdir()
+        os.chdir(nested)
+        final = "Hotovo, Růža: příliš žluťoučký kůň\n"
+
+        def codex(command, **kwargs):
+            self.assertEqual(command, ["mock-codex.exe", "exec", "--output-last-message", ".ai/result.md", "-"])
+            self.assertEqual(kwargs, dict(cwd=self.root, input=text.encode("utf-8"), shell=False, check=False))
+            self.assertTrue((kwargs["cwd"] / ".ai").is_dir())
+            self.assertFalse((self.root / ".ai/result.md").exists())
+            (self.root / ".ai/result.md").write_bytes(final.encode("utf-8"))
+            return subprocess.CompletedProcess(command, 0)
+
+        code, message = self.run_computer(codex)
+        self.assertEqual(code, 0, message)
+        self.assertIn("ruza result", message)
+        self.assertEqual((self.root / ".ai/result.md").read_bytes(), final.encode("utf-8"))
+
+    def test_computer_rejects_missing_empty_and_invalid_utf8_task(self):
+        def unexpected(*args, **kwargs):
+            self.fail("Codex must not run for an invalid task")
+
+        self.assertIn("does not exist", self.run_computer(unexpected)[1])
+        self.run_cli("init")
+        for data, expected in ((b" \r\n", "empty"), (b"\xff", "utf-8")):
+            with self.subTest(data=data):
+                (self.root / ".ai/task.md").write_bytes(data)
+                code, message = self.run_computer(unexpected)
+                self.assertEqual(code, 1)
+                self.assertIn(expected, message)
+
+    def test_computer_reports_missing_codex_without_removing_old_result(self):
+        self.prepare_computer_task()
+        code, message = self.run_computer(lambda *a, **kw: self.fail("Unexpected launch"), executable=None)
+        self.assertEqual(code, 1)
+        self.assertIn("Codex CLI was not found", message)
+        self.assertEqual((self.root / ".ai/result.md").read_text(encoding="utf-8"), "old successful result")
+
+    def test_computer_reports_launch_failure_and_removes_old_result(self):
+        self.prepare_computer_task()
+
+        def disappeared(*args, **kwargs):
+            raise FileNotFoundError("Codex disappeared")
+
+        code, message = self.run_computer(disappeared)
+        self.assertEqual(code, 1)
+        self.assertIn("could not be started", message)
+        self.assertFalse((self.root / ".ai/result.md").exists())
+
+    def test_computer_checks_exit_code_before_result(self):
+        for produce_result in (False, True):
+            with self.subTest(produce_result=produce_result):
+                self.prepare_computer_task()
+
+                def failed(command, **kwargs):
+                    self.assertFalse((self.root / ".ai/result.md").exists())
+                    if produce_result:
+                        (self.root / ".ai/result.md").write_text("partial response", encoding="utf-8")
+                    return subprocess.CompletedProcess(command, 7)
+
+                code, message = self.run_computer(failed)
+                self.assertEqual(code, 1)
+                self.assertIn("exit code 7", message)
+
+    def test_computer_rejects_missing_empty_and_invalid_utf8_result(self):
+        for data, expected in ((None, "did not create"), (b"", "empty"), (b" \r\n", "empty"), (b"\xff", "utf-8")):
+            with self.subTest(data=data):
+                self.prepare_computer_task()
+
+                def codex(command, **kwargs):
+                    if data is not None:
+                        (self.root / ".ai/result.md").write_bytes(data)
+                    return subprocess.CompletedProcess(command, 0)
+
+                code, message = self.run_computer(codex)
+                self.assertEqual(code, 1)
+                self.assertIn(expected, message)
+
+    def test_codex_native_and_posix_launchers_run_directly(self):
+        for platform, executable in (("win32", "codex.exe"), ("win32", "codex.com"), ("linux", "/usr/bin/codex"), ("darwin", "/usr/local/bin/codex")):
+            with self.subTest(platform=platform, executable=executable), \
+                    patch.object(cli.sys, "platform", platform), \
+                    patch.object(cli.shutil, "which", return_value=executable):
+                self.assertEqual(cli.codex_command(), [executable, "exec", "--output-last-message", ".ai/result.md", "-"])
+
+    def test_windows_npm_shims_resolve_to_batch_command(self):
+        directory = self.root / "npm shims & tools"
+        directory.mkdir()
+        batch = directory / "codex.cmd"
+        batch.touch()
+        interpreter = r"C:\Windows\System32\cmd.exe"
+        expected = f'{interpreter} /d /s /v:off /c ""{batch}" exec --output-last-message .ai/result.md -"'
+        for name in ("codex", "codex.ps1", "codex.cmd", "codex.CMD"):
+            with self.subTest(name=name), patch.object(cli.sys, "platform", "win32"), \
+                    patch.dict(cli.os.environ, {"COMSPEC": interpreter}), \
+                    patch.object(cli.shutil, "which", return_value=str(directory / name)):
+                command = cli.codex_command()
+                self.assertEqual(command.lower(), expected.lower())
+
+    def test_windows_launcher_fallback_and_useful_errors(self):
+        batch = self.root / "codex.cmd"
+        interpreter = r"C:\Windows\System32\cmd.exe"
+        with patch.object(cli.sys, "platform", "win32"), \
+                patch.dict(cli.os.environ, {"COMSPEC": interpreter}), \
+                patch.object(cli.shutil, "which", side_effect=[str(self.root / "codex"), str(batch)]) as which:
+            self.assertIn(str(batch), cli.codex_command())
+            self.assertEqual([call.args[0] for call in which.call_args_list], ["codex", "codex.cmd"])
+        with patch.object(cli.sys, "platform", "win32"), \
+                patch.object(cli.shutil, "which", side_effect=[str(self.root / "codex"), None, None, None]):
+            with self.assertRaisesRegex(cli.RuzaError, "Windows launcher was not found"):
+                cli.codex_command()
+
+    def test_windows_extensionless_shim_falls_back_to_native_executable(self):
+        for native in ("codex.exe", "codex.com"):
+            answers = [str(self.root / "codex"), None]
+            if native.endswith(".com"):
+                answers.append(None)
+            answers.append(str(self.root / native))
+            with self.subTest(native=native), \
+                    patch.object(cli.sys, "platform", "win32"), \
+                    patch.object(cli.shutil, "which", side_effect=answers):
+                self.assertEqual(cli.codex_command(), [
+                    str(self.root / native), "exec", "--output-last-message", ".ai/result.md", "-",
+                ])
+    def test_windows_batch_requires_command_interpreter(self):
+        batch = self.root / "codex.cmd"
+        interpreter = r"C:\Windows\System32\cmd.exe"
+        with patch.object(cli.sys, "platform", "win32"), \
+                patch.dict(cli.os.environ, {"COMSPEC": ""}), \
+                patch.object(cli.shutil, "which", side_effect=[str(batch), interpreter]):
+            self.assertTrue(cli.codex_command().startswith(interpreter))
+        with patch.object(cli.sys, "platform", "win32"), \
+                patch.dict(cli.os.environ, {"COMSPEC": ""}), \
+                patch.object(cli.shutil, "which", side_effect=[str(batch), None]):
+            with self.assertRaisesRegex(cli.RuzaError, "cmd.exe was not found"):
+                cli.codex_command()
+
+    def test_computer_windows_batch_subprocess_is_mocked_and_uses_utf8(self):
+        text = self.prepare_computer_task()
+        batch = self.root / "codex.cmd"
+        interpreter = r"C:\Windows\System32\cmd.exe"
+
+        def codex(command, **kwargs):
+            self.assertEqual(command, f'{interpreter} /d /s /v:off /c ""{batch}" exec --output-last-message .ai/result.md -"')
+            self.assertEqual(kwargs, dict(cwd=self.root, input=text.encode("utf-8"), shell=False, check=False))
+            self.assertFalse((self.root / ".ai/result.md").exists())
+            (self.root / ".ai/result.md").write_bytes(text.encode("utf-8"))
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(cli.sys, "platform", "win32"), \
+                patch.dict(cli.os.environ, {"COMSPEC": interpreter}), \
+                patch.object(cli.shutil, "which", return_value=str(batch)), \
+                patch.object(cli, "repository_root", return_value=self.root), \
+                patch.object(cli.subprocess, "run", side_effect=codex) as run, \
+                patch.object(cli, "clipboard") as clipboard:
+            code, message = self.run_cli("computer")
+            self.assertEqual(code, 0, message)
+            run.assert_called_once()
+            clipboard.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows cmd.exe")
+    def test_real_cmd_with_fake_npm_launcher_preserves_arguments_stdin_and_exit(self):
+        # A local Python probe replaces Codex completely; no network requests.
+        directory = self.root / "npm shims & tools"
+        directory.mkdir()
+        probe = directory / "probe.py"
+        probe.write_text(
+            "import pathlib, sys\n"
+            "assert sys.argv[1:] == ['exec', '--output-last-message', '.ai/result.md', '-']\n"
+            "pathlib.Path('.ai/result.md').write_bytes(sys.stdin.buffer.read())\n"
+            "sys.exit(7)\n", encoding="utf-8",
+        )
+        batch = directory / "codex.cmd"
+        batch.write_text(f'@echo off\n"{sys.executable}" "{probe}" %*\n', encoding="utf-8")
+        text = self.prepare_computer_task() + '\n& echo injected > unexpected.txt | %PATH% "quoted"\n'
+        with patch.object(cli.shutil, "which", return_value=str(directory / "codex")):
+            command = cli.codex_command()
+        completed = subprocess.run(command, cwd=self.root, input=text.encode("utf-8"), shell=False, check=False)
+        self.assertEqual(completed.returncode, 7)
+        self.assertEqual((self.root / ".ai/result.md").read_bytes(), text.encode("utf-8"))
+        self.assertFalse((self.root / "unexpected.txt").exists())
 
 
 if __name__ == "__main__":

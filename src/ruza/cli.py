@@ -5,6 +5,7 @@ import base64
 from datetime import datetime
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -106,6 +107,70 @@ def task(root: Path) -> None:
     print("Saved clipboard to .ai/task.md and refreshed .ai/context.md.")
 
 
+def codex_command() -> list[str] | str:
+    """Resolve a native Codex executable or the Windows npm batch launcher."""
+    executable = shutil.which("codex")
+    if executable is None:
+        raise RuzaError("Codex CLI was not found. Install it separately and add codex to PATH.")
+    if sys.platform == "win32":
+        launcher = Path(executable)
+        if launcher.suffix.lower() not in (".exe", ".com", ".cmd", ".bat"):
+            # npm also installs POSIX and PowerShell scripts. Neither can be
+            # passed to CreateProcess; use the matching Windows batch shim.
+            sibling = launcher.with_suffix(".cmd")
+            executable = str(sibling) if sibling.is_file() else (
+                shutil.which("codex.cmd") or shutil.which("codex.exe")
+                or shutil.which("codex.com")
+            )
+            if executable is None:
+                raise RuzaError("Codex's Windows launcher was not found. Ensure codex.cmd or codex.exe is on PATH.")
+        if Path(executable).suffix.lower() in (".cmd", ".bat"):
+            interpreter = os.environ.get("COMSPEC") or shutil.which("cmd.exe")
+            if not interpreter:
+                raise RuzaError("cmd.exe was not found; it is required for Codex's Windows batch launcher.")
+            # Supply the Windows command line directly: list2cmdline's escaped
+            # embedded quotes follow C argv rules, not cmd /s /c's rules.
+            # Only the launcher path and fixed arguments enter this command;
+            # task contents always travel through binary stdin.
+            return (
+                subprocess.list2cmdline([interpreter])
+                + f' /d /s /v:off /c ""{Path(executable).resolve()}" exec --output-last-message .ai/result.md -"'
+            )
+    return [executable, "exec", "--output-last-message", ".ai/result.md", "-"]
+
+
+def computer(root: Path) -> None:
+    directory = root / ".ai"
+    task_path = directory / "task.md"
+    if not task_path.is_file():
+        raise RuzaError(".ai/task.md does not exist. Run ruza init and ruza task first.")
+    with task_path.open(encoding="utf-8", newline="") as handle:
+        text = handle.read()
+    if not text.strip():
+        raise RuzaError(".ai/task.md is empty. Copy a task and run ruza task first.")
+    command = codex_command()
+    directory.mkdir(exist_ok=True)
+    result_path = directory / "result.md"
+    result_path.unlink(missing_ok=True)
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=root, input=text.encode("utf-8"), shell=False, check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuzaError("Codex CLI could not be started. Ensure codex is still on PATH.") from exc
+    if completed.returncode != 0:
+        raise RuzaError(
+            f"Codex failed with exit code {completed.returncode}. "
+            "See its output above; any result from this run may be incomplete."
+        )
+    if not result_path.is_file():
+        raise RuzaError("Codex exited successfully but did not create .ai/result.md.")
+    if not result_path.read_text(encoding="utf-8").strip():
+        raise RuzaError("Codex exited successfully but .ai/result.md is empty.")
+    print("Saved Codex's final response to .ai/result.md. Review it, then run ruza result to copy it.")
+
+
 def result(root: Path) -> None:
     path = root / ".ai" / "result.md"
     if not path.is_file():
@@ -119,11 +184,11 @@ def result(root: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Local file-based handoff between Růža and Computer.")
-    parser.add_argument("command", choices=("init", "task", "result"))
+    parser.add_argument("command", choices=("init", "task", "computer", "result"))
     args = parser.parse_args(argv)
     try:
         root = repository_root()
-        {"init": init, "task": task, "result": result}[args.command](root)
+        {"init": init, "task": task, "computer": computer, "result": result}[args.command](root)
     except (RuzaError, OSError, UnicodeError) as exc:
         print(f"ruza: {exc}", file=sys.stderr)
         return 1
