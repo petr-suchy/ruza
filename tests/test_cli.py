@@ -12,6 +12,52 @@ from unittest.mock import patch
 from ruza import cli
 
 
+@patch.object(sys, "platform", "linux")
+class LinuxClipboardTests(unittest.TestCase):
+    def test_read_and_write(self):
+        text = "Růža\r\npříliš žluťoučký kůň\n"
+        data = text.encode("utf-8")
+        wayland = (["wl-paste", "--no-newline", "--type", "text"], ["wl-copy"])
+        x11 = (["xclip", "-selection", "clipboard", "-out"],
+               ["xclip", "-selection", "clipboard", "-in"])
+        for env, (read, write) in (
+            ({"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}, wayland),
+            ({"XDG_SESSION_TYPE": "wayland"}, wayland),
+            ({"DISPLAY": ":0"}, x11),
+            ({"XDG_SESSION_TYPE": "x11"}, x11),
+        ):
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True), \
+                    patch.object(subprocess, "run") as run:
+                run.return_value.stdout = data
+                self.assertEqual(cli.clipboard(), text)
+                run.assert_called_once_with(read, input=None, stdout=subprocess.PIPE, check=True)
+                run.reset_mock()
+                self.assertEqual(cli.clipboard(text=text), "")
+                run.assert_called_once_with(write, input=data, stdout=subprocess.DEVNULL, check=True)
+
+    def test_missing_utility(self):
+        for session, text, tool, package in (
+            ("wayland", None, "wl-paste", "wl-clipboard"),
+            ("wayland", "result", "wl-copy", "wl-clipboard"),
+            ("x11", None, "xclip", "xclip"),
+        ):
+            with self.subTest(tool=tool), patch.dict(os.environ, {"XDG_SESSION_TYPE": session}, clear=True), \
+                    patch.object(subprocess, "run", side_effect=FileNotFoundError):
+                with self.assertRaisesRegex(cli.RuzaError, f"{tool}.*apt install {package}"):
+                    cli.clipboard(text=text)
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_no_display(self):
+        with self.assertRaisesRegex(cli.RuzaError, "Wayland or X11"):
+            cli.clipboard()
+
+    @patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True)
+    def test_command_failure(self):
+        with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "xclip")):
+            with self.assertRaisesRegex(cli.RuzaError, "xclip.*exit code 1"):
+                cli.clipboard(text="result")
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

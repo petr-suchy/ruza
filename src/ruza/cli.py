@@ -37,9 +37,41 @@ def repository_root() -> Path:
         raise
 
 
+def linux_clipboard(text: str | None) -> str:
+    session = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    reading = text is None
+    if os.environ.get("WAYLAND_DISPLAY") or session == "wayland":
+        command = ["wl-paste", "--no-newline", "--type", "text"] if reading else ["wl-copy"]
+        package = "wl-clipboard"
+    elif os.environ.get("DISPLAY") or session == "x11":
+        command = ["xclip", "-selection", "clipboard", "-out" if reading else "-in"]
+        package = "xclip"
+    else:
+        raise RuzaError("No Wayland or X11 display detected. Run ruza in a desktop terminal.")
+
+    try:
+        # Clipboard owners can keep inherited pipes open after the parent exits.
+        # Only capture output for reads so copy commands return immediately.
+        result = subprocess.run(
+            command, input=None if reading else text.encode("utf-8"),
+            stdout=subprocess.PIPE if reading else subprocess.DEVNULL,
+            check=True,
+        )
+    except FileNotFoundError as exc:
+        raise RuzaError(
+            f"{command[0]} was not found on PATH. On Ubuntu run: sudo apt install {package}"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        hint = "Check your desktop session and copy some text first." if reading else "Check your desktop session."
+        raise RuzaError(f"{command[0]} failed (exit code {exc.returncode}). {hint}") from exc
+    return result.stdout.decode("utf-8") if reading else ""
+
+
 def clipboard(*, text: str | None = None) -> str:
-    if os.name != "nt":
-        raise RuzaError("Clipboard commands currently require Windows and PowerShell.")
+    if sys.platform == "linux":
+        return linux_clipboard(text)
+    if sys.platform != "win32":
+        raise RuzaError("Clipboard commands require Windows or Linux (Wayland or X11).")
     script = "$ErrorActionPreference = 'Stop'; "
     script += "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); "
     if text is None:
