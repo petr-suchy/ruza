@@ -4,14 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ruza"
-version = "0.2.0"
+version = "0.3.0"
 description = "A local, file-based bridge between ChatGPT and a coding agent"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
+
 [project.scripts]
 ruza = "ruza.cli:main"
+ruza-mcp = "ruza.mcp_server:main"
+ruza-register = "ruza.projects:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -5,6 +5,8 @@ local Codex CLI (Computer) and bringing the results back to ChatGPT.
 You control both clipboard transfers. Ruza uses no direct OpenAI API
 or editor integration.
 
+See [read-only MCP setup](docs/mcp.md) for the optional Ubuntu stdio server.
+
 [Install on Windows or Ubuntu and configure Codex](docs/installation.md).
 You need Python 3.10+, Git, a desktop clipboard and an authenticated Codex CLI.
 
