@@ -1,50 +1,31 @@
-# Troubleshooting Ruza
+# Troubleshooting Ruza 0.5.0
 
-## Clipboard unavailable
+## Unknown command or missing task
 
-Only `ruza task` and `ruza result` require a clipboard. On Ubuntu, check
-the environment in the terminal running Ruza.
+The Linux-only queue replaces the clipboard commands. Windows is unsupported
+and unverified. Check `ruza --help` for pending, show, run and interrupt.
+Existing `.ai` files stay private on disk and are never imported automatically.
+Follow [installation](installation.md) to submit reviewed work through MCP.
 
-```bash
-printenv XDG_SESSION_TYPE WAYLAND_DISPLAY DISPLAY
-```
+Check that the server and CLI share the same Linux host, HOME, account and
+registry. Compare the project name and resolved checkout path. Use the full
+task ID. Only pending work appears in `ruza pending`. For storage errors,
+check [ownership and filesystem requirements](mcp.md). If the schema lacks
+execution_id, stop and arrange a reviewed upgrade. Preserve the database.
 
-- A set `WAYLAND_DISPLAY` or session type `wayland` selects Wayland first,
-  even if X11 is also available. Install missing `wl-copy` or `wl-paste`
-  with `sudo apt install wl-clipboard`.
-- Otherwise, a set `DISPLAY` or session type `x11` selects X11.
-  Install the helper with `sudo apt install xclip`.
-- For “No Wayland or X11 display detected” or a display connection error,
-  open a terminal in your logged-in graphical desktop. Headless shells
-  without desktop access can't use these commands. Setting a session
-  variable alone won't create a clipboard connection.
+## Busy project or interrupted run
 
-On Windows, verify `Get-Command powershell.exe`. To check Unicode text
-from the repository root, use `Get-Content .ai\task.md -Encoding UTF8`
-because Windows PowerShell 5.1 can misread UTF-8 by default.
+Check for active workers and descendants. Only after all have stopped, use
+`ruza interrupt TASK_ID` for a stale running record. It does not kill processes.
+Never delete a database or journal to unlock a project.
 
-## Codex executable missing
+## Failed or blocked run
 
-Run `command -v codex` on Ubuntu or `Get-Command codex.cmd,codex.exe -ErrorAction SilentlyContinue`
-on Windows. If neither a suitable executable nor a Windows launcher is
-found, check the [Codex installation](installation.md#codex-cli-on-both-platforms).
-For npm installations, check `npm prefix -g`. Add its `bin` directory
-on Ubuntu or the prefix itself on Windows to your user PATH. Reopen the
-terminal and verify `codex --version` and `codex login status`.
-
-## Read-only workspace or incorrect TOML
-
-Check `git rev-parse --show-toplevel` and confirm your user can edit
-the intended repository and its `.ai` directory. On Ubuntu inspect
-`ls -ld "$(git rev-parse --show-toplevel)"`. Resolve filesystem permissions
-or use a writable checkout. Keep requested edits inside the workspace.
-
-If Codex reports read-only access or a TOML parse error, check the
-[configuration example](installation.md#codex-cli-on-both-platforms).
-Use quoted strings and define each key once. Keys after a header such as
-`[projects."/home/me/project"]` belong to that table, even after a blank
-line. Move both global settings above all headers. Check for profile
-overrides or managed restrictions if the effective settings still differ.
+Check `command -v codex`, `codex login status`, checkout access and sandbox
+policy under the worker account. Review the local stderr tail and MCP status.
+The worker expects newline-delimited JSON from `codex exec --ephemeral --json -`.
+A partial response or zero exit alone cannot establish success. Review the
+checkout for changes before submitting a fresh task.
 
 ## Ubuntu 24.04 sandbox initialization fails
 
@@ -70,33 +51,5 @@ A value of `1` means the global restriction is enabled. Look for
 `bwrap`. A failed `unshare` alone doesn't identify the cause and may
 persist after Bubblewrap works.
 
-### Enable the packaged Bubblewrap profile
-
-For the affected system executable `/usr/bin/bwrap`, install the Ubuntu
-extra profiles and activate only `bwrap-userns-restrict`. The copy command
-preserves any existing local profile. Review an existing copy before loading it.
-
-```bash
-sudo apt update
-sudo apt install bubblewrap apparmor-profiles apparmor-utils
-dpkg -L apparmor-profiles | grep bwrap-userns-restrict
-sudo cp -n /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
-sudo aa-enforce /etc/apparmor.d/bwrap-userns-restrict
-sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
-sudo aa-status | grep bwrap
-```
-
-Check that the profile is enforced. As your normal user, verify that
-Bubblewrap can create a namespace and run a command with a read-only mount.
-
-```bash
-/usr/bin/bwrap --unshare-user --ro-bind / / /usr/bin/echo "Bubblewrap OK"
-sysctl kernel.apparmor_restrict_unprivileged_userns
-```
-
-Expect `Bubblewrap OK` and the global value to remain `1`. Keep AppArmor
-and the Codex sandbox enabled. Run Codex as your regular user. Retry
-`ruza computer` after reviewing the saved task. If it still fails, check
-fresh kernel messages and the executable path. The profile targets
-`/usr/bin/bwrap` and may not cover a bundled binary. Ask the host
-administrator to investigate remaining denials.
+Ask the host administrator to review confirmed denials before retrying.
+Keep sandbox protections enabled.

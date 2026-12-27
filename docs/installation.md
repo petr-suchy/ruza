@@ -1,101 +1,37 @@
-# Install Ruza
+# Install or upgrade Ruza 0.5.0
 
-Start in a checkout of Ruza containing `pyproject.toml`. Both procedures
-install an editable copy, so keep the checkout in place.
+Use Linux with Python 3.10+, Git, a private HOME and local storage supporting
+Unix permissions and directory locks. Ubuntu is the example platform.
+Windows is unsupported and unverified. No desktop or clipboard utilities are needed.
 
-## Windows PowerShell
+## Upgrade safely
 
-Install Python 3.10 or later and Git for Windows on PATH. Ruza uses Windows
-PowerShell (`powershell.exe`) for clipboard access.
+Let active workers finish and stop the stdio server. Keep a private, consistent
+backup of the registry and database before upgrading. Keep the same account
+and HOME to reuse the 0.4.1 registry and queue. Older tables missing
+`execution_id` require a separately reviewed upgrade. Ruza will stop without
+converting them. Leave historical `.ai` files and ignore entries in place.
+Replace clipboard scripts with MCP submission and local approval. Review
+old instructions before manually resubmitting any unfinished work.
 
-```powershell
-python --version
-git --version
-Get-Command powershell.exe
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\Activate.ps1
+## Set up on Linux
+
+From the reviewed source directory, use a dedicated environment. The MCP
+extra enables the stdio server. The local CLI uses the standard library.
+
+```bash
+python3 -m venv "$HOME/ruza-env"
+source "$HOME/ruza-env/bin/activate"
+python -m pip install '.[mcp]'
 ruza --help
+command -v ruza-mcp
 ```
 
-Activate the environment again in new terminals. If activation is blocked,
-use the full path to the executable, for example
-`C:\ruza\.venv\Scripts\ruza.exe init` from your target repository.
+Install and authenticate the [Codex CLI](https://github.com/openai/codex)
+separately under the worker account. Check `codex login status` and confirm
+`codex exec --help` lists `--ephemeral` and `--json`. Ruza supplies no
+permission overrides. Review the existing sandbox policy before authorizing work.
 
-## Ubuntu desktop
-
-These instructions target Ubuntu 24.04. Install Git, Python 3.10+ and pipx.
-Run the pipx commands as your desktop user.
-
-```bash
-sudo apt update
-sudo apt install git python3 python3-venv pipx
-python3 --version
-git --version
-pipx --version
-pipx install --editable .
-pipx ensurepath
-```
-
-Open a new desktop terminal so PATH changes take effect.
-
-```bash
-pipx list
-command -v ruza
-ruza --help
-echo "$XDG_SESSION_TYPE"
-```
-
-For Wayland, install and check both clipboard utilities.
-
-```bash
-sudo apt install wl-clipboard
-command -v wl-copy wl-paste
-```
-
-For X11, install and check xclip.
-
-```bash
-sudo apt install xclip
-command -v xclip
-```
-
-## Codex CLI on both platforms
-
-Install [Node.js LTS with npm](https://nodejs.org/) for your user, then
-install the [Codex CLI](https://github.com/openai/codex) separately.
-Run these commands in Bash or PowerShell and follow the browser sign-in prompt.
-
-```text
-node --version
-npm --version
-npm install -g @openai/codex
-codex --version
-codex login
-codex login status
-```
-
-Create or edit `~/.codex/config.toml` (Windows
-`$HOME\.codex\config.toml`). Place these keys at the **top level, before
-the first TOML section header**. Move or update existing entries to avoid
-duplicates.
-
-```toml
-sandbox_mode = "workspace-write"
-approval_policy = "on-request"
-```
-
-This allows workspace edits and lets Codex request approval for operations
-outside its permissions. Ruza runs Codex non-interactively and supplies no
-permission overrides. Don't rely on an interactive prompt during a task.
-
-## Check the handoff
-
-In a test Git repository, run `ruza init`. Copy the sentence
-“Do not change any files. Reply with Hello from Computer.” and run
-`ruza task`. Verify `.ai/task.md` at the repository root. Run
-`ruza computer` to make a real Codex request. Check `.ai/result.md`,
-then run `ruza result` and paste into a text editor to verify export.
-
-See the [workflow](../README.md#workflow) or
-[troubleshooting guide](troubleshooting.md) if a step fails.
+Follow [MCP setup](mcp.md) to register trusted roots, configure stdio and
+verify the queue with a disposable project. Point any existing client at
+the new environment's executable before restarting it.

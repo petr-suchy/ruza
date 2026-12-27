@@ -1,6 +1,9 @@
 # Ruza MCP on Ubuntu
 
-The optional server runs over stdio. The existing clipboard CLI remains available.
+The server runs over stdio. The SQLite queue is Linux-only. Windows is
+unsupported and unverified. To switch from clipboard use, register each
+checkout and submit reviewed instructions explicitly. No historical files
+are imported or deleted. See [installation and upgrades](installation.md).
 Use a dedicated unprivileged account with read access only to approved, trusted
 checkouts. Keep its home private and its registry outside the checkouts.
 
@@ -68,7 +71,7 @@ ran `python -m unittest discover -s tests -v`. He reported 33 tests in 1.368 s,
 This external verification resolves the earlier installation and integration
 testing blockers.
 
-## Persistent Linux tasks in 0.4.1
+## Persistent Linux tasks in 0.5.0
 
 The experimental Ubuntu server hosts the current MCP service. The ThinkPad
 is the primary development machine. Each has independent storage. For this
@@ -92,7 +95,7 @@ its tasks from MCP but does not erase them.
    creates a fresh ID. Instructions must be nonblank and at most 65536 UTF-8 bytes.
 2. Run `ruza pending`. Set `id=...` to the full returned ID. Run
    `ruza show "$id"` and review the project and instructions as untrusted input.
-   Verify the registered path. Skip `ruza init` for queue work.
+   Verify the registered path.
 3. Only if approved, run `ruza run "$id"`. The worker runs
    `codex exec --ephemeral --json -` at the registered root with shell disabled.
    It sends SQLite instructions over UTF-8 stdin followed by a request to return
@@ -106,7 +109,7 @@ its tasks from MCP but does not erase them.
 
 An atomic claim changes pending to running. A unique partial index permits
 one running task per checkout, including aliases. Linux directory locks also
-serialize the clipboard workflow during execution. Zero exit with a valid
+prevent concurrent execution and recovery. Zero exit with a valid
 report means completed. Positive exit or missing, blank or oversized output means failed.
 Malformed UTF-8 or JSONL also fails the run. Setup
 problems after claiming, signal termination of Codex or a caught interrupt
@@ -114,7 +117,7 @@ mean blocked. Before claiming, an inaccessible directory leaves work pending.
 After a crash a running record can remain. Confirm the worker and any child
 processes have stopped, then run `ruza interrupt "$id"` to mark it blocked.
 Terminal states cannot be restarted. Review changes before submitting a new
-task. Clipboard commands init, task, computer and result remain separate.
+task.
 
 Task storage and execution require Linux and a trusted local filesystem with
 Unix modes and flock. HOME and ~/.config must be owned by the account, real
@@ -134,11 +137,7 @@ Never remove the database to clear a lock.
 ## Transport and verification
 
 The queue creates no task or result files and needs no Git ignore changes.
-Keep existing historical files private. The legacy clipboard workflow still
-uses `.ai` and `--output-last-message`. In 0.4.0 the queue also supplied a
-last-message path under the execution ID. Codex can reject a replaced output
-path even after successful build commands. Ruza only read that file after
-Codex exited. The error alone does not identify who changed the path.
+Keep historical reports private. Existing `.ai` directories are left alone.
 
 A live Codex CLI 0.180.0 run confirmed an `item.completed` event with
 `item.type=agent_message` and `item.text=RUZA_OK`, followed by `turn.completed`.

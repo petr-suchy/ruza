@@ -1,1 +1,1 @@
-"""Ruza: local AI handoff via clipboard or a Linux SQLite queue."""
+"""Ruza: local MCP and Codex task queue for Linux."""

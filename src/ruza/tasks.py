@@ -65,21 +65,20 @@ def database():
             pass  # SQLite removes transient files on commit or close.
     with closing(sqlite3.connect(path)) as db, db:
         db.row_factory = sqlite3.Row
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(tasks)")}
+        if columns and "execution_id" not in columns:
+            raise ValueError("Older queue schema requires manual upgrade (missing execution_id)")
         db.executescript("""
             CREATE TABLE IF NOT EXISTS tasks (
                 task_id TEXT PRIMARY KEY, project TEXT NOT NULL, root TEXT NOT NULL,
                 task TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT,
                 completed_at TEXT, status TEXT NOT NULL CHECK(status IN
                     ('pending','running','completed','failed','blocked')),
-                result TEXT, exit_code INTEGER, error TEXT
+                result TEXT, exit_code INTEGER, error TEXT, execution_id TEXT
             );
             CREATE UNIQUE INDEX IF NOT EXISTS running_project
                 ON tasks(root) WHERE status='running';
         """)
-        db.execute("BEGIN IMMEDIATE")
-        if "execution_id" not in {r["name"] for r in db.execute("PRAGMA table_info(tasks)")}:
-            db.execute("ALTER TABLE tasks ADD COLUMN execution_id TEXT")
-        db.commit()
         yield db
 
 

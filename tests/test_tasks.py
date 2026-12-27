@@ -68,7 +68,7 @@ class QueueTests(unittest.TestCase):
         with patch("ruza.cli.codex_command", return_value=command) as launch:
             self.assertEqual(cli.main(["run", self.key]), expected)
             self.assertEqual(cli.main(["run", self.key]), 1)
-            launch.assert_called_once_with(queue=True)
+            launch.assert_called_once_with()
         return tasks.get_task_result(self.key)
 
     def test_worker(self):
