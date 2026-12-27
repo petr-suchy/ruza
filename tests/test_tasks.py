@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ruza import cli, projects, tasks
+from ruza import cli, projects, tasks, worker
+import json
+import io
 
 
 class QueueTests(unittest.TestCase):
@@ -61,46 +63,71 @@ class QueueTests(unittest.TestCase):
         with ThreadPoolExecutor(4) as pool:
             self.assertEqual(sum(pool.map(attempt, [self.key, other]*2)), 1)
 
-    @patch("ruza.cli.codex_command", return_value=["mock", "--output-last-message", "output"])
-    def test_worker(self, launcher):
-        for outcome, expected in [(0, "completed"), (5, "failed"),
-                                  (FileNotFoundError, "blocked"), (KeyboardInterrupt, "blocked")]:
-            key = tasks.submit_task("demo", "$(false)")["task_id"]
-
-            def launch(command, cwd, input, shell, check, pass_fds):
-                self.assertFalse(shell)
-                self.assertEqual(input, b"$(false)")
-                if not isinstance(outcome, int):
-                    raise outcome
-                (cwd / command[2]).write_text("report")
-                return subprocess.CompletedProcess(command, outcome)
-
-            with patch("subprocess.run", side_effect=launch) as mock:
-                if outcome is KeyboardInterrupt:
-                    with self.assertRaises(KeyboardInterrupt):
-                        cli.main(["run", key])
-                else:
-                    self.assertEqual(cli.main(["run", key]), int(bool(outcome)))
-                self.assertEqual(cli.main(["run", key]), 1)
-                mock.assert_called_once()
-            row = tasks.get_task_result(key)
-            self.assertEqual(row["status"], expected)
-            self.assertTrue(row["completed_at"])
-            if isinstance(outcome, int):
-                self.assertEqual(row["result"], "report")
-                self.assertEqual(row["exit_code"], outcome)
-
-    @patch("ruza.cli.codex_command", return_value=["mock", "--output-last-message", "output"])
-    def test_oversized_report(self, launcher):
-        def launch(*args, **kwargs):
-            (self.root / args[0][2]).write_bytes(b"x" * 262145)
-            return subprocess.CompletedProcess(args, 0)
-
-        with patch("subprocess.run", side_effect=launch):
+    def run_child(self, script, expected=1):
+        command = [cli.sys.executable, "-c", script]
+        with patch("ruza.cli.codex_command", return_value=command) as launch:
+            self.assertEqual(cli.main(["run", self.key]), expected)
             self.assertEqual(cli.main(["run", self.key]), 1)
-        row = tasks.get_task_result(self.key)
+            launch.assert_called_once_with(queue=True)
+        return tasks.get_task_result(self.key)
+
+    def test_worker(self):
+        task = "é"*32768
+        self.key = tasks.submit_task("demo", task)["task_id"]
+        row = self.run_child("""
+import sys
+sys.stderr.buffer.write(b'x'*200000)
+assert sys.stdin.buffer.read() == ('é'*32768).encode() + %r
+print('{"type":"item.completed","item":{"type":"agent_message","text":"report"}}')
+print('{"type":"turn.completed"}')
+""" % worker.NOTICE, 0)
+        self.assertEqual(row["result"], "report")
+        self.assertEqual(row["status"], "completed")
+        self.assertFalse((self.root / ".ai").exists())
+
+    def test_history(self):
+        old = self.root / ".ai" / "historical.md"
+        old.parent.mkdir()
+        old.write_text("untouched")
+        row = self.run_child("print('garbage')")
         self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["exit_code"], 0)
         self.assertIsNone(row["result"])
+        self.assertEqual(old.read_text(), "untouched")
+        self.assertEqual(list(old.parent.iterdir()), [old])
+
+    def test_interrupt_and_missing_launcher(self):
+        for exc in (FileNotFoundError, KeyboardInterrupt):
+            self.key = tasks.submit_task("demo", "task")["task_id"]
+            with patch("ruza.cli.codex_command", return_value=["mock"]), patch(
+                    "subprocess.Popen", side_effect=exc):
+                if exc is KeyboardInterrupt:
+                    with self.assertRaises(KeyboardInterrupt):
+                        cli.main(["run", self.key])
+                else:
+                    self.assertEqual(cli.main(["run", self.key]), 1)
+            self.assertEqual(tasks.lookup(self.key)["status"], "blocked")
+
+    def test_partial_diagnostics(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            row = self.run_child("""
+import sys
+print('{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}')
+sys.stderr.write("hidden" + "x"*5000 + "local only")
+sys.exit(7)
+""")
+        self.assertIn("local only", stderr.getvalue())
+        self.assertNotIn("hidden", stderr.getvalue())
+        self.assertNotIn("local only", str(row))
+        self.assertEqual(row["result"], "partial")
+        self.assertEqual(row["exit_code"], 7)
+        self.assertEqual(row["status"], "failed")
+
+    def test_limit(self):
+        with patch.object(worker, "MAX_STREAM", 1024), patch("sys.stderr", io.StringIO()):
+            row = self.run_child("import sys; sys.stderr.write('x'*200000)")
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("limit", row["error"])
 
     def test_storage(self):
         path = projects.registry_path().with_name("tasks.sqlite3")
@@ -168,20 +195,34 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(cli.main(["interrupt", self.key]), 1)
         self.assertEqual(tasks.lookup(other)["status"], "running")
 
-    @patch("ruza.cli.codex_command", return_value=["mock", "--output-last-message", "output"])
-    def test_late_write(self, launcher):
-        old = tasks.claim(self.key)
-        stale = self.root / ".ai" / old / "result.md"
-        stale.parent.mkdir(parents=True)
-        self.assertEqual(cli.main(["interrupt", self.key]), 0)
-        key = tasks.submit_task("demo", "new")["task_id"]
 
-        def launch(command, **kwargs):
-            stale.write_text("late")
-            (self.root / ".ai/result.md").write_text("clipboard")
-            self.assertNotEqual(self.root / command[2], stale)
-            return subprocess.CompletedProcess(command, 0)
+class EventTests(unittest.TestCase):
+    done = b'{"type":"turn.completed"}\n'
 
-        with patch("subprocess.run", side_effect=launch):
-            self.assertEqual(cli.main(["run", key]), 1)
-        self.assertIsNone(tasks.lookup(key)["result"])
+    def message(self, text):
+        return (json.dumps({"type": "item.completed",
+                            "item": {"type": "agent_message", "text": text}},
+                           ensure_ascii=False) + "\n").encode()
+
+    def test_multiple(self):
+        events = worker.Events()
+        data = (self.message("first") + b'{"type":"item.completed","item":{"type":"command_execution","text":"ignore"}}\n'
+                + self.message("final é") + self.done)
+        for byte in data:
+            events.feed(bytes([byte]))
+        self.assertIsNone(events.failure())
+        self.assertEqual(events.report, "final é")
+
+    def test_invalid(self):
+        for suffix in [b"", b"bad\n", b"[]\n", b"\xff\n", self.done[:-1],
+                       self.done+b"{", b'{"type":"turn.failed"}\n', b'{"type":"error"}\n']:
+            events = worker.Events()
+            events.feed(self.message("partial") + suffix)
+            self.assertTrue(events.failure())
+            self.assertEqual(events.report, "partial")
+        for data in [self.done, self.message(" ") + self.done, self.message(None),
+                     self.message("é"*131073), b"x"*(worker.MAX_LINE+1)]:
+            events = worker.Events()
+            events.feed(data)
+            self.assertTrue(events.failure())
+            self.assertIsNone(events.report)

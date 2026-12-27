@@ -2,16 +2,20 @@
 
 Ruza is a Python CLI for handing tasks from ChatGPT (Růža) to the
 local Codex CLI (Computer) and bringing the results back to ChatGPT.
-You control both clipboard transfers. Ruza uses no direct OpenAI API
+You approve each run locally. Ruza uses no direct OpenAI API
 or editor integration.
 
-[Ruza 0.4.0 release notes, Ubuntu upgrade and C++17 trial](docs/release-0.4.0.md).
-Linux users can queue tasks via MCP and approve each run locally.
+[Ruza 0.4.1 release notes, upgrade and rollback](docs/release-0.4.1.md).
+
+Linux users can queue tasks via MCP and approve each run locally. The current
+queue uses SQLite and Codex JSONL. It needs no clipboard, `.ai` or ignore rules.
+The [0.4.0 notes](docs/release-0.4.0.md) cover the earlier handoff and C++17 trial.
 
 See [MCP setup and persistent tasks](docs/mcp.md) for the optional Ubuntu stdio server.
 
 [Install on Windows or Ubuntu and configure Codex](docs/installation.md).
-You need Python 3.10+, Git, a desktop clipboard and an authenticated Codex CLI.
+Running tasks requires Python 3.10+, Git and an authenticated Codex CLI.
+Only the clipboard workflow requires a desktop clipboard.
 
 ## Clipboard workflow
 
@@ -45,9 +49,10 @@ launching Codex. A failed run can leave a partial report. Resolve the
 
 ## Validation
 
-Petr ran `python -m unittest discover -s tests -v` on native ThinkPad Linux
-for 0.4.0. In 4.051 seconds, 43 of 45 tests passed, two Windows-specific
-tests skipped and zero failed. No sandbox workaround was needed.
+Native Linux verification for 0.4.1 ran 49 tests in 5.046 s with 47 passes,
+two Windows-specific skips and no failures or errors. No sandbox workaround
+was needed. The [release notes](docs/release-0.4.1.md) record the live Codex
+and MCP checks. Real result retrieval after server restart remains pending.
 
 Earlier Ubuntu support checks recorded 24 unit tests passed, 2 Windows-only
 tests skipped and 0 failures. Simulated Wayland and X11 integration tests

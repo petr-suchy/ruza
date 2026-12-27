@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import subprocess
 import sys
 import tempfile
@@ -126,7 +127,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         root = home / "repo"
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         params = StdioServerParameters(command=sys.executable, args=["-m", "ruza.mcp_server"],
-                                       env={"HOME": str(home)})
+                                       env={"PYTHONPATH": os.environ.get("PYTHONPATH", ""), "HOME": str(home)})
         async with stdio_client(params) as streams:
             async with ClientSession(*streams) as client:
                 init = await client.initialize()
@@ -162,7 +163,6 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "Linux queue")
     async def test_local_worker_and_restart(self):
-        import os
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
@@ -176,8 +176,12 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         launcher = home / "codex"
         launcher.write_text("""#!/bin/sh
 set -eu
-[ "$#" = 4 ] && [ "$1" = exec ] && [ "$2" = --output-last-message ] &&
-[ "$3" != .ai/result.md ] && [ "$4" = - ] || exit 99
+[ "$#" = 4 ] && [ "$1" = exec ] && [ "$2" = --ephemeral ] &&
+[ "$3" = --json ] && [ "$4" = - ] || exit 99
+report() {
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"'"$1"'"}}'
+    echo '{"type":"turn.completed"}'
+}
 read -r action
 echo "$action" >> calls
 case "$action" in
@@ -189,18 +193,18 @@ case "$action" in
             /bin/sleep 0.02
             i=$((i+1))
         done
-        printf late > "$3"
+        printf late > done
         ;;
-    fail) printf partial > "$3"; exit 7;;
+    fail) report partial; exit 7;;
     stop) kill -TERM "$$";;
     empty) exit 0;;
-    *) printf '%s' "$action" > "$3";;
+    *) report "$action";;
 esac
 """)
         launcher.chmod(0o700)
         env = dict(os.environ, HOME=str(home), PATH=str(home))
         params = StdioServerParameters(command=sys.executable, args=["-m", "ruza.mcp_server"],
-                                       env={"HOME": str(home), "PATH": str(home)})
+                                       env={"PYTHONPATH": os.environ.get("PYTHONPATH", ""), "HOME": str(home), "PATH": str(home)})
 
         def cli(command, key, expected=0):
             proc = subprocess.run([sys.executable, "-m", "ruza", command, key["task_id"]],
@@ -242,7 +246,10 @@ esac
             cli("interrupt", key, 1)
             (root / "release").touch()
             attempt = (await call("get_task_status", **key))["execution_id"]
-            late = root / ".ai" / attempt / "result.md"
+            self.assertTrue(attempt)
+            self.assertFalse((root / ".ai").exists())
+            self.assertFalse((root / ".gitignore").exists())
+            late = root / "done"
             for _ in range(200):
                 if late.exists():
                     break

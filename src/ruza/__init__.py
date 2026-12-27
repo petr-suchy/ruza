@@ -1,1 +1,1 @@
-"""Ruza: a local file-based AI handoff tool."""
+"""Ruza: local AI handoff via clipboard or a Linux SQLite queue."""

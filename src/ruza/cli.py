@@ -1,10 +1,10 @@
-"""Command line interface and the small file-based handoff protocol."""
+"""Command line interface for clipboard and Linux queue workflows."""
 
 import argparse
 from contextlib import contextmanager
 import sqlite3
 
-from . import tasks
+from . import tasks, worker
 import base64
 from datetime import datetime
 import os
@@ -143,11 +143,13 @@ def task(root: Path) -> None:
     print("Saved clipboard to .ai/task.md and refreshed .ai/context.md.")
 
 
-def codex_command() -> list[str] | str:
+def codex_command(*, queue=False) -> list[str] | str:
     """Resolve a native Codex executable or the Windows npm batch launcher."""
     executable = shutil.which("codex")
     if executable is None:
         raise RuzaError("Codex CLI was not found. Install it separately and add codex to PATH.")
+    if queue:
+        return [executable, "exec", "--ephemeral", "--json", "-"]
     if sys.platform == "win32":
         launcher = Path(executable)
         if launcher.suffix.lower() not in (".exe", ".com", ".cmd", ".bat"):
@@ -239,48 +241,31 @@ def run_task(row, lock_fd):
     from .mcp_server import _metadata
     task_id = row["task_id"]
     execution_id = tasks.claim(task_id)
-    code = report = None
+    code = None
+    events = worker.Events()
     status, error = "blocked", "Execution interrupted"
     try:
         root, _ = _metadata(row["project"])
         if str(root) != row["root"]:
             raise ValueError
-        command = codex_command()
-        directory = root / ".ai"
-        if directory.is_symlink():
-            raise ValueError
-        directory.mkdir(exist_ok=True)
-        attempt = directory / execution_id
-        attempt.mkdir(mode=0o700)
-        prompt = attempt / "task.md"
-        output = attempt / "result.md"
-        command[command.index("--output-last-message") + 1] = str(output.relative_to(root))
-        data = row["task"].encode()
-        with prompt.open("xb") as handle:
-            handle.write(data)
-        # flock belongs to the open file description shared with Codex.
-        code = subprocess.run(command, cwd=root, input=data, shell=False, check=False,
-                              pass_fds=(lock_fd,)).returncode
-        status = "blocked" if code < 0 else "failed"
-        error = f"Codex exited with code {code}" if code else "Missing or empty report"
-        if directory.is_symlink() or attempt.is_symlink() or output.is_symlink():
-            raise ValueError
-        if output.is_file() and output.stat().st_nlink == 1:
-            with output.open("rb") as handle:
-                raw = handle.read(262145)
-            if len(raw) > 262144:
-                error = "Report exceeds 262144 bytes"
-            elif raw.strip():
-                report = raw.decode()
-                if not code and report.strip():
-                    status, error = "completed", None
+        command = codex_command(queue=True)
+        code = worker.execute(command, root, lock_fd, row["task"], events)
+        error = events.failure()
+        if code:
+            error = f"Codex exited with code {code}" + (f" ({error})" if error else "")
+        if code < 0 and not events.limit_exceeded:
+            status = "blocked"
+        else:
+            status = "failed" if error else "completed"
     except RuzaError as exc:
         error = str(exc)
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        error = f"Check checkout, launcher and UTF-8 handoff files ({type(exc).__name__})"
+        error = f"Check checkout, launcher and pipes ({type(exc).__name__})"
     finally:
-        tasks.finish(task_id, status, report, code, error, execution_id=execution_id)
+        tasks.finish(task_id, status, events.report, code, error, execution_id=execution_id)
     if error:
+        if events.stderr:
+            print("Codex stderr tail", ascii(events.stderr.decode(errors="replace")), file=sys.stderr)
         raise RuzaError(error)
     print("Stored report for", task_id)
 
@@ -307,7 +292,7 @@ def queue_command(args):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Local file-based handoff between Růža and Computer.")
+    parser = argparse.ArgumentParser(description="Hand off tasks between Růža and Computer via clipboard or the Linux queue.")
     commands = parser.add_subparsers(dest="command", required=True)
     legacy = {"init": init, "task": task, "computer": computer, "result": result}
     for name in (*legacy, "pending"):

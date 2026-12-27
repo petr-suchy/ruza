@@ -68,7 +68,7 @@ ran `python -m unittest discover -s tests -v`. He reported 33 tests in 1.368 s,
 This external verification resolves the earlier installation and integration
 testing blockers.
 
-## Persistent tasks in 0.4.0
+## Persistent Linux tasks in 0.4.1
 
 The experimental Ubuntu server hosts the current MCP service. The ThinkPad
 is the primary development machine. Each has independent storage. For this
@@ -92,13 +92,13 @@ its tasks from MCP but does not erase them.
    creates a fresh ID. Instructions must be nonblank and at most 65536 UTF-8 bytes.
 2. Run `ruza pending`. Set `id=...` to the full returned ID. Run
    `ruza show "$id"` and review the project and instructions as untrusted input.
-   Verify the registered path and check that .ai/ is ignored before running.
-   Queue execution does not update .gitignore.
-3. Only if approved, run `ruza run "$id"`. This authorizes Codex. Each attempt uses
-   `.ai/<execution_id>/task.md` and `.ai/<execution_id>/result.md`. Instructions go to stdin with shell disabled.
-   Codex can change files and run tools under its own permissions. The CLI
-   automatically stores the report up to 262144 UTF-8 bytes, including partial
-   output on failure. Reports may contain secrets and are visible immediately
+   Verify the registered path. Skip `ruza init` for queue work.
+3. Only if approved, run `ruza run "$id"`. The worker runs
+   `codex exec --ephemeral --json -` at the registered root with shell disabled.
+   It sends SQLite instructions over UTF-8 stdin followed by a request to return
+   the complete report in the final assistant response. Codex can change files
+   and run tools under its own permissions. The worker stores the response
+   directly in SQLite. Reports may contain secrets and are visible immediately
    to connected clients with the ID. Use trusted clients and restricted accounts.
 4. Call get_task_status with `{"task_id":"..."}` for task_id, execution_id, project, status,
    timestamps, exit_code and error. Call get_task_result with the same argument
@@ -108,7 +108,7 @@ An atomic claim changes pending to running. A unique partial index permits
 one running task per checkout, including aliases. Linux directory locks also
 serialize the clipboard workflow during execution. Zero exit with a valid
 report means completed. Positive exit or missing, blank or oversized output means failed.
-Invalid UTF-8 raises a validation error and leaves the attempt blocked. Setup
+Malformed UTF-8 or JSONL also fails the run. Setup
 problems after claiming, signal termination of Codex or a caught interrupt
 mean blocked. Before claiming, an inaccessible directory leaves work pending.
 After a crash a running record can remain. Confirm the worker and any child
@@ -129,5 +129,46 @@ Codex inherits the project lock. Recovery requires that lock and the matching
 running record. Treat interrupt as a local attestation that all work stopped.
 Launchers can close inherited descriptors and detached descendants may outlive
 them. If uncertain, leave the record running until you can verify shutdown.
-Never remove the database to clear a lock. Keep .ai ignored and private.
-Attempt files persist and may include sensitive prompts and reports.
+Never remove the database to clear a lock.
+
+## Transport and verification
+
+The queue creates no task or result files and needs no Git ignore changes.
+Keep existing historical files private. The legacy clipboard workflow still
+uses `.ai` and `--output-last-message`. In 0.4.0 the queue also supplied a
+last-message path under the execution ID. Codex can reject a replaced output
+path even after successful build commands. Ruza only read that file after
+Codex exited. The error alone does not identify who changed the path.
+
+A live Codex CLI 0.180.0 run confirmed an `item.completed` event with
+`item.type=agent_message` and `item.text=RUZA_OK`, followed by `turn.completed`.
+The [0.4.1 verification record](release-0.4.1.md) covers the real queue run.
+Retrieval of that result after a server restart remains outstanding.
+
+* Expect one turn, newline-terminated UTF-8 JSON objects and a final
+  `turn.completed`. The last `item.completed` with `item.type=agent_message`
+  supplies `item.text` (nonblank, up to 262144 UTF-8 bytes). Ignore other
+  item kinds and unrelated event types. There is no plain text fallback.
+  Without a phase field the last message could be progress text.
+* `error`, `turn.failed`, malformed input or incomplete output prevents success.
+  A previous complete message can survive as partial diagnostics. Check status
+  before trusting any result. Only exit zero with valid output succeeds.
+* Limit lines to 2 MiB and combined stdout and stderr to 64 MiB per attempt.
+  Excess total output kills the direct child and fails the run. The local
+  terminal shows only an escaped 4096-byte stderr tail on failure. SQLite
+  receives a short error and exit code when available. No raw stream is saved.
+  There is no wall-clock timeout. Descendants holding pipes can delay EOF.
+  Ephemeral mode disables Codex session files. It cannot prevent independent
+  logging, tool writes or disclosure to the model provider.
+
+For native Linux verification run `PYTHONPATH=src python -m unittest discover -s tests -v`
+with the MCP extra available. Both protocol tests should run. They use actual
+stdio and a simulated Codex worker. In a disposable registered test project
+with no .ai or ignore file, inspect `codex --version`, `codex exec --help` and
+run `printf '%s\n' 'Reply only RUZA_OK without tools' | codex exec --ephemeral --json -`.
+Verify the message shape above and turn completion. Then use the local
+development server and CLI with the same HOME and PYTHONPATH. Submit that
+prompt, review and approve as above, check completed status, exit 0 and
+RUZA_OK via get_task_result after server restart. Verify a second run is
+rejected and `git status --short`, `test ! -e .ai` and `test ! -e .gitignore`
+show no handoff artifacts.
