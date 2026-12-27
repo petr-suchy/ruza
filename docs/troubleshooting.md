@@ -1,4 +1,4 @@
-# Troubleshooting Ruza 0.5.0
+# Troubleshooting Ruza 0.5.1
 
 ## Unknown command or missing task
 
@@ -12,6 +12,14 @@ registry. Compare the project name and resolved checkout path. Use the full
 task ID. Only pending work appears in `ruza pending`. For storage errors,
 check [ownership and filesystem requirements](mcp.md). If the schema lacks
 execution_id, stop and arrange a reviewed upgrade. Preserve the database.
+
+## Selection or confirmation stopped
+
+Use an interactive terminal for both stdin and stdout. Run `ruza pending`
+again if the queue changed. Menu numbers apply only to that prompt and
+only registered pending tasks are selectable. A full ID still requires
+confirmation. For previously approved scripted work, use `ruza run TASK_ID --yes`.
+Protect logs containing the full review. Never automatically retry a run.
 
 ## Busy project or interrupted run
 

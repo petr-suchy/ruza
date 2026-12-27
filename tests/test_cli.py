@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ruza import cli, tasks
+from ruza import cli, projects, tasks
 
 
 class QueueCliTests(unittest.TestCase):
@@ -51,3 +51,146 @@ class QueueCliTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "manual upgrade"):
                 tasks.pending()
             self.assertEqual(path.read_bytes(), before)
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.start_patch(patch.dict("os.environ", HOME=tmp.name))
+        self.root = Path(tmp.name) / "repo\x1b[2J\r"
+        (self.root / ".git").mkdir(parents=True)
+        projects.register("demo", self.root)
+        self.output = self.start_patch(patch("sys.stdout", io.StringIO()))
+        self.errors = self.start_patch(patch("sys.stderr", io.StringIO()))
+        self.tty = self.start_patch(patch("sys.stdin.isatty", return_value=True))
+        self.start_patch(patch.object(self.output, "isatty", return_value=True))
+        self.read = self.start_patch(patch("builtins.input"))
+        self.launch = self.start_patch(patch.object(cli, "run_task"))
+
+    def start_patch(self, mock):
+        self.addCleanup(mock.stop)
+        return mock.start()
+
+    def submit(self, text="first"):
+        return tasks.submit_task("demo", text)["task_id"]
+
+    def test_empty(self):
+        for command in ("show", "run"):
+            self.assertEqual(cli.main([command]), 0)
+        self.assertEqual(self.output.getvalue().count("No pending tasks"), 2)
+        self.read.assert_not_called()
+        self.launch.assert_not_called()
+
+    def test_one_and_explicit(self):
+        key = self.submit()
+        self.assertEqual(cli.main(["show"]), 0)
+        self.read.assert_not_called()
+        self.read.side_effect = ["Y", " yes "]
+        for args in (["run"], ["run", key], ["run", "--yes", key]):
+            self.assertEqual(cli.main(args), 0)
+            self.assertEqual(self.launch.call_args.args[0]["task_id"], key)
+        self.assertEqual(self.read.call_count, 2)
+        self.assertEqual(self.launch.call_count, 3)
+
+    def test_menu_review_and_escape(self):
+        self.submit()
+        text = "é\x1b]0;title\x07\r\x9b\u202e\n" + "x"*200 + "end"
+        key = self.submit(text)
+
+        def answer(message):
+            with cli.project_lock(self.root):
+                output = self.output.getvalue()
+                for char in "\x1b\x07\r\x9b\u202e":
+                    self.assertNotIn(char, output)
+                if "number" in message:
+                    self.assertIn("1. demo  first", output)
+                    self.assertIn(r"2. demo  é\x1b]0;title\x07\r\x9b\u202e\n", output)
+                    self.assertNotIn("end", output)
+                    return "2"
+                self.assertIn(key, output)
+                self.assertIn(str(self.root.parent) + r"/repo\x1b[2J\r", output)
+                self.assertIn("x"*200 + "end", output)
+                return "yes"
+
+        self.read.side_effect = answer
+        self.assertEqual(cli.main(["run"]), 0)
+        self.assertEqual(self.launch.call_args.args[0]["task"], text)
+        self.read.side_effect = ["1"]
+        self.assertEqual(cli.main(["show"]), 0)
+        self.assertEqual(self.launch.call_count, 1)
+
+    def test_cancel_and_invalid(self):
+        key = self.submit()
+        self.submit("second")
+        with patch.object(tasks, "claim") as claim, patch.object(cli, "project_lock") as lock:
+            for answer in ("", "q", "0", "-1", "3", "no", "maybe", EOFError, KeyboardInterrupt):
+                for args, replies in [(["run"], [answer]), (["show"], [answer]),
+                                      (["run"], ["1", answer]), (["run", key], [answer])]:
+                    self.read.side_effect = replies
+                    self.assertEqual(cli.main(args), 1)
+            lock.assert_not_called()
+            claim.assert_not_called()
+        self.launch.assert_not_called()
+        self.assertEqual(len(tasks.pending()), 2)
+
+    def test_noninteractive(self):
+        self.tty.return_value = False
+        key = self.submit()
+        self.assertEqual(cli.main(["show"]), 0)
+        self.assertEqual(cli.main(["run"]), 1)
+        self.submit("second")
+        for args in (["run"], ["show"], ["run", key], ["run", key[:8], "--yes"]):
+            self.assertEqual(cli.main(args), 1)
+        self.launch.assert_not_called()
+        self.assertEqual(cli.main(["run", key, "--yes"]), 0)
+        self.read.assert_not_called()
+
+    def test_usage_errors(self):
+        key = self.submit()
+        for args in (["run", "--yes"], ["run", key, "--y"], ["show", key, "--yes"],
+                     ["interrupt"], ["interrupt", key, "--yes"], ["pending", "--yes"]):
+            with self.assertRaises(SystemExit) as error:
+                cli.main(args)
+            self.assertEqual(error.exception.code, 2)
+        self.launch.assert_not_called()
+        self.read.assert_not_called()
+
+    def test_menu_snapshot(self):
+        first = self.submit()
+        second = self.submit("second")
+
+        def choose(message):
+            tasks.claim(first)
+            self.submit("third")
+            return "2"
+
+        self.read.side_effect = choose
+        self.assertEqual(cli.main(["show"]), 0)
+        self.assertIn(second, self.output.getvalue())
+
+    def test_stale_selection_and_confirmation(self):
+        key = self.submit()
+        self.submit("second")
+
+        def race(message):
+            execution = tasks.claim(key)
+            tasks.finish(key, "completed", execution_id=execution)
+            return "1" if "number" in message else "yes"
+
+        self.read.side_effect = race
+        self.assertEqual(cli.main(["run"]), 1)
+        self.assertEqual(cli.main(["show", key]), 0)
+        key = self.submit("new")
+        self.assertEqual(cli.main(["run", key]), 1)
+
+        self.assertEqual(self.errors.getvalue().count("Task is not pending"), 2)
+
+        def revoke(message):
+            projects.registry_path().write_text("{}")
+            return "yes"
+
+        self.read.side_effect = revoke
+        self.assertEqual(cli.main(["run"]), 1)
+        self.assertIn("Unknown or unavailable task", self.errors.getvalue())
+        self.launch.assert_not_called()

@@ -70,38 +70,106 @@ def run_task(row, lock_fd):
     print("Stored report for", task_id)
 
 
+def safe(value):
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in value)
+
+
+def prompt(message):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise RuzaError("Interactive terminal required for selection or confirmation")
+    try:
+        return input(message).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        raise RuzaError("Cancelled") from None
+
+
+def pending_task(task_id):
+    row = tasks.lookup(task_id)
+    if row["status"] != "pending":
+        raise RuzaError("Task is not pending")
+    return row
+
+
+def select_task():
+    choices = tasks.choices()
+    if not choices:
+        print("No pending tasks available for registered projects.")
+        return None
+    selected = choices[0]
+    if len(choices) > 1:
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise RuzaError("Multiple pending tasks. Supply a full task ID or use a terminal.")
+        menu = {str(i): item for i, item in enumerate(choices, 1)}
+        for number, item in menu.items():
+            preview = safe(item["preview"])
+            if len(preview) > 80:
+                preview = preview[:77] + "..."
+            print(f"{number}. {safe(item['project'])}  {preview}")
+        answer = prompt("Task number (Enter or q to cancel): ")
+        if answer in ("", "q"):
+            raise RuzaError("Cancelled")
+        if answer not in menu:
+            raise RuzaError("Invalid selection")
+        selected = menu[answer]
+    return pending_task(selected["task_id"])
+
+
+def review(row):
+    for field in ("task_id", "status", "project", "root"):
+        print(field + ":", safe(row[field]))
+    print("Instructions:")
+    for line in row["task"].split("\n"):
+        print("  " + safe(line))
+    sys.stdout.flush()
+
+
 def queue_command(args):
     if args.command == "pending":
         for row in tasks.pending():
-            print(*row)
+            print(*map(safe, row))
         return
-    row = tasks.lookup(args.task_id)
-    if args.command == "show":
-        print(row["project"], row["status"])
-        for line in row["task"].split("\n"):
-            print("  " + "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line))
-        return
-    if sys.platform != "linux":
-        raise RuzaError("Queue execution requires Linux")
-    with project_lock(row["root"]) as lock_fd:
-        if args.command == "interrupt":
+    if args.command == "interrupt":
+        row = tasks.lookup(args.task_id)
+        with project_lock(row["root"]):
             tasks.finish(args.task_id, "blocked", error="Locally marked interrupted",
                          execution_id=row["execution_id"])
-        else:
-            run_task(row, lock_fd)
+        return
+
+    if args.task_id is None:
+        row = select_task()
+        if row is None:
+            return
+    elif args.command == "show":
+        row = tasks.lookup(args.task_id)
+    else:
+        row = pending_task(args.task_id)
+    review(row)
+    if args.command == "show":
+        return
+    if not args.yes and prompt("Run this task? [y/N] ") not in ("y", "yes"):
+        raise RuzaError("Cancelled")
+
+    with project_lock(row["root"]) as lock_fd:
+        if pending_task(row["task_id"]) != row:
+            raise RuzaError("Task changed since review")
+        run_task(row, lock_fd)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Review and authorize Linux SQLite queue tasks.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("pending", help="List tasks awaiting approval")
-    commands.add_parser("show", help="Review instructions").add_argument("task_id")
-    commands.add_parser("run", help="Approve and execute a pending task").add_argument("task_id")
+    commands.add_parser("show", help="Review instructions").add_argument("task_id", nargs="?")
+    run = commands.add_parser("run", allow_abbrev=False, help="Approve and execute a pending task")
+    run.add_argument("task_id", nargs="?")
+    run.add_argument("--yes", action="store_true", help="Authorize an explicit task ID without prompting")
     commands.add_parser("interrupt", help="Mark a stopped run blocked").add_argument("task_id")
     args = parser.parse_args(argv)
+    if args.command == "run" and args.yes and not args.task_id:
+        run.error("--yes requires an explicit task ID")
     try:
         queue_command(args)
     except (RuzaError, OSError, ValueError, sqlite3.Error) as exc:
-        print(f"ruza: {exc}", file=sys.stderr)
+        print(f"ruza: {safe(str(exc))}", file=sys.stderr)
         return 1
     return 0

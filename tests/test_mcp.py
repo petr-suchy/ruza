@@ -207,7 +207,10 @@ esac
                                        env={"PYTHONPATH": os.environ.get("PYTHONPATH", ""), "HOME": str(home), "PATH": str(home)})
 
         def cli(command, key, expected=0):
-            proc = subprocess.run([sys.executable, "-m", "ruza", command, key["task_id"]],
+            argv = [sys.executable, "-m", "ruza", command, key["task_id"]]
+            if command == "run":
+                argv.append("--yes")
+            proc = subprocess.run(argv,
                                   env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(proc.returncode, expected, proc.stderr)
             return proc.stdout

@@ -124,6 +124,15 @@ def pending():
                              WHERE status='pending' ORDER BY created_at""").fetchall()
 
 
+def choices():
+    """Snapshot registered pending IDs and bounded previews for the local menu."""
+    registered = projects()
+    with database() as db:
+        rows = db.execute("""SELECT task_id, project, root, substr(task,1,81) AS preview
+                             FROM tasks WHERE status='pending' ORDER BY created_at, task_id""")
+        return [row for row in rows if registered.get(row["project"]) == row["root"]]
+
+
 def claim(task_id):
     execution_id = uuid4().hex
     with database() as db:

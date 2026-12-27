@@ -71,7 +71,7 @@ ran `python -m unittest discover -s tests -v`. He reported 33 tests in 1.368 s,
 This external verification resolves the earlier installation and integration
 testing blockers.
 
-## Persistent Linux tasks in 0.5.0
+## Persistent Linux tasks in 0.5.1
 
 The experimental Ubuntu server hosts the current MCP service. The ThinkPad
 is the primary development machine. Each has independent storage. For this
@@ -96,7 +96,10 @@ its tasks from MCP but does not erase them.
 2. Run `ruza pending`. Set `id=...` to the full returned ID. Run
    `ruza show "$id"` and review the project and instructions as untrusted input.
    Verify the registered path.
-3. Only if approved, run `ruza run "$id"`. The worker runs
+3. Run `ruza run "$id"` and confirm with y or yes only after review.
+   Both show and run can omit the ID to select pending work locally.
+   See [interactive and scripted approval](../README.md#explicit-ids-and-scripts).
+   The worker runs
    `codex exec --ephemeral --json -` at the registered root with shell disabled.
    It sends SQLite instructions over UTF-8 stdin followed by a request to return
    the complete report in the final assistant response. Codex can change files

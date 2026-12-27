@@ -66,8 +66,8 @@ class QueueTests(unittest.TestCase):
     def run_child(self, script, expected=1):
         command = [cli.sys.executable, "-c", script]
         with patch("ruza.cli.codex_command", return_value=command) as launch:
-            self.assertEqual(cli.main(["run", self.key]), expected)
-            self.assertEqual(cli.main(["run", self.key]), 1)
+            self.assertEqual(cli.main(["run", self.key, "--yes"]), expected)
+            self.assertEqual(cli.main(["run", self.key, "--yes"]), 1)
             launch.assert_called_once_with()
         return tasks.get_task_result(self.key)
 
@@ -103,9 +103,9 @@ print('{"type":"turn.completed"}')
                     "subprocess.Popen", side_effect=exc):
                 if exc is KeyboardInterrupt:
                     with self.assertRaises(KeyboardInterrupt):
-                        cli.main(["run", self.key])
+                        cli.main(["run", self.key, "--yes"])
                 else:
-                    self.assertEqual(cli.main(["run", self.key]), 1)
+                    self.assertEqual(cli.main(["run", self.key, "--yes"]), 1)
             self.assertEqual(tasks.lookup(self.key)["status"], "blocked")
 
     def test_partial_diagnostics(self):

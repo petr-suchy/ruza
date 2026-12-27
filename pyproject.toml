@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ruza"
-version = "0.5.0"
+version = "0.5.1"
 description = "Manually authorized Linux SQLite queue for MCP and Codex"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -1,4 +1,4 @@
-# Install or upgrade Ruza 0.5.0
+# Install or upgrade Ruza 0.5.1
 
 Use Linux with Python 3.10+, Git, a private HOME and local storage supporting
 Unix permissions and directory locks. Ubuntu is the example platform.
@@ -8,7 +8,8 @@ Windows is unsupported and unverified. No desktop or clipboard utilities are nee
 
 Let active workers finish and stop the stdio server. Keep a private, consistent
 backup of the registry and database before upgrading. Keep the same account
-and HOME to reuse the 0.4.1 registry and queue. Older tables missing
+and HOME to reuse the 0.4.1 or 0.5.0 registry and queue. Update scripts
+for [explicit authorization](release-0.5.1.md) before resuming work. Older tables missing
 `execution_id` require a separately reviewed upgrade. Ruza will stop without
 converting them. Leave historical `.ai` files and ignore entries in place.
 Replace clipboard scripts with MCP submission and local approval. Review
