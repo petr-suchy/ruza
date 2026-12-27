@@ -1,6 +1,10 @@
 """Command line interface and the small file-based handoff protocol."""
 
 import argparse
+from contextlib import contextmanager
+import sqlite3
+
+from . import tasks
 import base64
 from datetime import datetime
 import os
@@ -214,14 +218,111 @@ def result(root: Path) -> None:
     print("Copied .ai/result.md to the clipboard.")
 
 
+@contextmanager
+def project_lock(root):
+    if sys.platform != "linux":
+        yield
+        return
+    import fcntl
+    fd = os.open(root, os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuzaError("Project is busy") from None
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def run_task(row, lock_fd):
+    from .mcp_server import _metadata
+    task_id = row["task_id"]
+    execution_id = tasks.claim(task_id)
+    code = report = None
+    status, error = "blocked", "Execution interrupted"
+    try:
+        root, _ = _metadata(row["project"])
+        if str(root) != row["root"]:
+            raise ValueError
+        command = codex_command()
+        directory = root / ".ai"
+        if directory.is_symlink():
+            raise ValueError
+        directory.mkdir(exist_ok=True)
+        attempt = directory / execution_id
+        attempt.mkdir(mode=0o700)
+        prompt = attempt / "task.md"
+        output = attempt / "result.md"
+        command[command.index("--output-last-message") + 1] = str(output.relative_to(root))
+        data = row["task"].encode()
+        with prompt.open("xb") as handle:
+            handle.write(data)
+        # flock belongs to the open file description shared with Codex.
+        code = subprocess.run(command, cwd=root, input=data, shell=False, check=False,
+                              pass_fds=(lock_fd,)).returncode
+        status = "blocked" if code < 0 else "failed"
+        error = f"Codex exited with code {code}" if code else "Missing or empty report"
+        if directory.is_symlink() or attempt.is_symlink() or output.is_symlink():
+            raise ValueError
+        if output.is_file() and output.stat().st_nlink == 1:
+            with output.open("rb") as handle:
+                raw = handle.read(262145)
+            if len(raw) > 262144:
+                error = "Report exceeds 262144 bytes"
+            elif raw.strip():
+                report = raw.decode()
+                if not code and report.strip():
+                    status, error = "completed", None
+    except RuzaError as exc:
+        error = str(exc)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        error = f"Check checkout, launcher and UTF-8 handoff files ({type(exc).__name__})"
+    finally:
+        tasks.finish(task_id, status, report, code, error, execution_id=execution_id)
+    if error:
+        raise RuzaError(error)
+    print("Stored report for", task_id)
+
+
+def queue_command(args):
+    if args.command == "pending":
+        for row in tasks.pending():
+            print(*row)
+        return
+    row = tasks.lookup(args.task_id)
+    if args.command == "show":
+        print(row["project"], row["status"])
+        for line in row["task"].split("\n"):
+            print("  " + "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line))
+        return
+    if sys.platform != "linux":
+        raise RuzaError("Queue execution requires Linux")
+    with project_lock(row["root"]) as lock_fd:
+        if args.command == "interrupt":
+            tasks.finish(args.task_id, "blocked", error="Locally marked interrupted",
+                         execution_id=row["execution_id"])
+        else:
+            run_task(row, lock_fd)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Local file-based handoff between Růža and Computer.")
-    parser.add_argument("command", choices=("init", "task", "computer", "result"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    legacy = {"init": init, "task": task, "computer": computer, "result": result}
+    for name in (*legacy, "pending"):
+        commands.add_parser(name)
+    for name in ("show", "run", "interrupt"):
+        commands.add_parser(name).add_argument("task_id")
     args = parser.parse_args(argv)
     try:
-        root = repository_root()
-        {"init": init, "task": task, "computer": computer, "result": result}[args.command](root)
-    except (RuzaError, OSError, UnicodeError) as exc:
+        if args.command in legacy:
+            root = repository_root()
+            with project_lock(root):
+                legacy[args.command](root)
+        else:
+            queue_command(args)
+    except (RuzaError, OSError, ValueError, sqlite3.Error) as exc:
         print(f"ruza: {exc}", file=sys.stderr)
         return 1
     return 0

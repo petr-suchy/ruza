@@ -25,6 +25,8 @@ def register(name, directory):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Use letters, digits, underscores or hyphens")
     root = Path(directory).resolve(strict=True)
+    if registry_path().parent.resolve().is_relative_to(root):
+        raise ValueError("Project contains Ruza configuration")
     if not root.is_dir():
         raise ValueError("Expected a directory")
     data = projects()
@@ -32,6 +34,7 @@ def register(name, directory):
         raise ValueError("Name already registered")
     data[name] = str(root)
     path = registry_path()
+    path.parent.parent.mkdir(mode=0o700, exist_ok=True)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
         json.dump(data, tmp, indent=2)

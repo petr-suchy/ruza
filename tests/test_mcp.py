@@ -134,7 +134,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 tools = await client.list_tools()
                 self.assertCountEqual([t.name for t in tools.tools], [
                     "ping", "get_computer_info", "get_system_status", "list_projects",
-                    "get_git_status", "get_git_diff"])
+                    "get_git_status", "get_git_diff", "submit_task", "get_task_status", "get_task_result"])
 
                 async def call(name, **args):
                     result = await client.call_tool(name, args)
@@ -148,6 +148,115 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 with patch.dict("os.environ", HOME=str(home)):
                     projects.register("demo", root)
                 self.assertEqual(await call("list_projects"), {"projects": ["demo"]})
+                key = await call("submit_task", project="demo", task="review")
+                self.assertEqual((await call("get_task_status", **key))["status"], "pending")
+                self.assertIsNone((await call("get_task_result", **key))["result"])
+                from ruza import tasks
+                with patch.dict("os.environ", HOME=str(home)):
+                    attempt = tasks.claim(**key)
+                    tasks.finish(**key, execution_id=attempt, status="completed", result="reviewed", code=0)
+                self.assertEqual((await call("get_task_result", **key))["result"], "reviewed")
                 self.assertEqual(await call("get_git_status", project="demo"), {"entries": []})
                 self.assertEqual(await call("get_git_diff", project="demo"),
                                  {"patch": "", "staged": False, "truncated": False})
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux queue")
+    async def test_local_worker_and_restart(self):
+        import os
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        root = home / "repo"
+        subprocess.run(["git", "init", "-q", root], check=True)
+        with patch.dict(os.environ, HOME=str(home)):
+            projects.register("demo", root)
+        launcher = home / "codex"
+        launcher.write_text("""#!/bin/sh
+set -eu
+[ "$#" = 4 ] && [ "$1" = exec ] && [ "$2" = --output-last-message ] &&
+[ "$3" != .ai/result.md ] && [ "$4" = - ] || exit 99
+read -r action
+echo "$action" >> calls
+case "$action" in
+    crash)
+        exec >/dev/null 2>&1
+        kill -9 "$PPID"
+        i=0
+        while [ ! -f release ] && [ "$i" -lt 500 ]; do
+            /bin/sleep 0.02
+            i=$((i+1))
+        done
+        printf late > "$3"
+        ;;
+    fail) printf partial > "$3"; exit 7;;
+    stop) kill -TERM "$$";;
+    empty) exit 0;;
+    *) printf '%s' "$action" > "$3";;
+esac
+""")
+        launcher.chmod(0o700)
+        env = dict(os.environ, HOME=str(home), PATH=str(home))
+        params = StdioServerParameters(command=sys.executable, args=["-m", "ruza.mcp_server"],
+                                       env={"HOME": str(home), "PATH": str(home)})
+
+        def cli(command, key, expected=0):
+            proc = subprocess.run([sys.executable, "-m", "ruza", command, key["task_id"]],
+                                  env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, expected, proc.stderr)
+            return proc.stdout
+
+        async def call(name, **args):
+            response = await client.call_tool(name, args)
+            self.assertFalse(response.isError, response)
+            return response.structuredContent
+
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            self.assertTrue((await client.call_tool("submit_task", dict(project="bad", task="x"))).isError)
+            prompt = "--help; $(touch injected)"
+            for action, rc, status, result in [
+                (prompt, 0, "completed", prompt), ("empty", 1, "failed", None),
+                ("fail", 1, "failed", "partial"), ("stop", 1, "blocked", None),
+                ("crash", -9, "running", None)
+            ]:
+                key = await call("submit_task", project="demo", task=action+"\n")
+                self.assertEqual((await call("get_task_status", **key))["status"], "pending")
+                self.assertIn(action, cli("show", key))
+                if action == prompt:
+                    self.assertFalse((root / "calls").exists())
+                    completed = key
+                cli("run", key, rc)
+                self.assertEqual((await call("get_task_status", **key))["status"], status)
+                self.assertEqual((await call("get_task_result", **key))["result"], result)
+                cli("run", key, 1)
+            pending = await call("submit_task", project="demo", task="waiting")
+        async with stdio_client(params) as streams, ClientSession(*streams) as client:
+            await client.initialize()
+            self.assertEqual((await call("get_task_result", **completed))["result"], prompt)
+            self.assertEqual((await call("get_task_status", **key))["status"], "running")
+            cli("run", pending, 1)
+            import time
+            cli("interrupt", key, 1)
+            (root / "release").touch()
+            attempt = (await call("get_task_status", **key))["execution_id"]
+            late = root / ".ai" / attempt / "result.md"
+            for _ in range(200):
+                if late.exists():
+                    break
+                time.sleep(0.01)
+            self.assertEqual(late.read_text(), "late")
+            cli("interrupt", key)
+            self.assertIsNone((await call("get_task_result", **key))["result"])
+            cli("run", key, 1)
+            self.assertEqual((await call("get_task_status", **key))["status"], "blocked")
+            self.assertEqual((await call("get_task_status", **pending))["status"], "pending")
+            config = home / ".config/ruza"
+            self.assertEqual(config.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((config / "tasks.sqlite3").stat().st_mode & 0o777, 0o600)
+            (config / "projects.json").write_text("{}")
+            cli("run", pending, 1)
+            self.assertEqual((root / "calls").read_text().splitlines(),
+                             [prompt, "empty", "fail", "stop", "crash"])

@@ -1,4 +1,4 @@
-"""Read-only stdio tools for Ubuntu."""
+"""Stdio tools for Ubuntu."""
 
 import os
 import platform
@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from .projects import projects
+from .tasks import submit_task, get_task_status, get_task_result
 
 
 def ping() -> dict[str, Any]:
@@ -127,7 +128,7 @@ def main():
 
     server = FastMCP("Ruza")
     for tool in (ping, get_computer_info, get_system_status, list_projects,
-                 get_git_status, get_git_diff):
+                 get_git_status, get_git_diff, submit_task, get_task_status, get_task_result):
         server.tool()(tool)
     server.run(transport="stdio")
 
