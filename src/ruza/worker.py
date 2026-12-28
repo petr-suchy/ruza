@@ -16,8 +16,16 @@ def invalid_number(value):
     raise ValueError(value)
 
 
+MAX_PROGRESS_LINES = 100
+TURN_LABELS = {"turn.started": "Turn started", "turn.completed": "Turn completed",
+               "turn.failed": "Turn failed", "error": "Error reported"}
+ITEM_LABELS = {"command_execution": "Command", "mcp_tool_call": "MCP tool"}
+
+
 class Events:
-    def __init__(self):
+    def __init__(self, progress=None):
+        self.progress = progress
+        self.progress_lines = 0
         self.pending = bytearray()
         self.report = None
         self.error = None
@@ -69,6 +77,21 @@ class Events:
                     self.report = text
         elif kind == "turn.started" and self.completed:
             raise ValueError
+
+        if self.progress and self.progress_lines < MAX_PROGRESS_LINES:
+            # Only emit fixed labels. Even tool names can contain private data.
+            label = TURN_LABELS.get(kind)
+            if kind in ("item.started", "item.completed"):
+                item = event.get("item")
+                if isinstance(item, dict) and isinstance(item.get("type"), str):
+                    name = ITEM_LABELS.get(item["type"])
+                    if name:
+                        label = name + (" started" if kind == "item.started" else " completed")
+            # Reserve the last line for the outcome of a long turn.
+            if label and (self.progress_lines < MAX_PROGRESS_LINES - 1
+                          or kind in ("turn.completed", "turn.failed", "error")):
+                self.progress_lines += 1
+                self.progress(label)
 
     def failure(self):
         if self.error:

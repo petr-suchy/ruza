@@ -42,7 +42,7 @@ def run_task(row, lock_fd):
     task_id = row["task_id"]
     execution_id = tasks.claim(task_id)
     code = None
-    events = worker.Events()
+    events = worker.Events(progress=show_progress)
     status, error = "blocked", "Execution interrupted"
     try:
         root, _ = _metadata(row["project"])
@@ -72,6 +72,14 @@ def run_task(row, lock_fd):
 
 def safe(value):
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in value)
+
+
+def show_progress(label):
+    try:
+        print("Codex:", safe(label), file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        # A closed terminal must not interrupt the worker.
+        pass
 
 
 def prompt(message):

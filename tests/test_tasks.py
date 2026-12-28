@@ -251,6 +251,42 @@ class EventTests(unittest.TestCase):
                             "item": {"type": "agent_message", "text": text}},
                            ensure_ascii=False) + "\n").encode()
 
+    def test_live_progress(self):
+        class Terminal(io.StringIO):
+            def flush(self):
+                snapshots.append(self.getvalue())
+
+        snapshots = []
+        events = worker.Events(progress=cli.show_progress)
+        secret = "secret\x1b[2J\n"
+        with patch("sys.stderr", Terminal()):
+            events.feed(b'{"type":"turn.started"}')
+            self.assertEqual(snapshots, [])
+            events.feed(b'\n')
+            self.assertEqual(snapshots, ["Codex: Turn started\n"])
+            for name in ("command_execution", "mcp_tool_call", "reasoning", secret):
+                for kind in ("item.started", "item.completed"):
+                    item = dict(type=name, command=secret, aggregated_output=secret,
+                                tool=secret, arguments=secret, text=secret)
+                    events.feed((json.dumps(dict(type=kind, item=item)) + "\n").encode())
+            events.feed(self.message(secret) + self.done)
+        self.assertEqual(len(snapshots), 6)
+        self.assertEqual(snapshots[-1].splitlines(), [
+            "Codex: Turn started", "Codex: Command started", "Codex: Command completed",
+            "Codex: MCP tool started", "Codex: MCP tool completed", "Codex: Turn completed"])
+        self.assertEqual(events.report, secret)
+        self.assertIsNone(events.failure())
+
+    def test_progress_limit(self):
+        lines = []
+        events = worker.Events(progress=lines.append)
+        events.feed(b'{"type":"item.started","item":{"type":"command_execution"}}\n'
+                    * (worker.MAX_PROGRESS_LINES + 5))
+        events.feed(b'{"type":"turn.failed","message":"secret"}\n')
+        self.assertEqual(len(lines), worker.MAX_PROGRESS_LINES)
+        self.assertEqual(lines[-1], "Turn failed")
+        self.assertEqual(events.failure(), "Codex reported turn.failed")
+
     def test_multiple(self):
         events = worker.Events()
         data = (self.message("first") + b'{"type":"item.completed","item":{"type":"command_execution","text":"ignore"}}\n'
