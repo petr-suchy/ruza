@@ -22,7 +22,7 @@ class QueueCliTests(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as exc:
             cli.main(["--help"])
         self.assertEqual(exc.exception.code, 0)
-        self.assertIn("{pending,show,run,interrupt}", output.getvalue())
+        self.assertIn("{pending,show,run,interrupt,cancel}", output.getvalue())
 
     def test_jsonl_only(self):
         with patch("shutil.which", return_value="/bin/codex"):
@@ -74,6 +74,16 @@ class SelectionTests(unittest.TestCase):
 
     def submit(self, text="first"):
         return tasks.submit_task("demo", text)["task_id"]
+
+    def test_cancel(self):
+        key = self.submit()
+        self.assertEqual(cli.main(["cancel", key]), 0)
+        self.assertIn(key, self.output.getvalue())
+        self.assertEqual(tasks.lookup(key)["status"], "canceled")
+        self.assertEqual(cli.main(["cancel", key]), 1)
+        self.assertIn("Task is not pending", self.errors.getvalue())
+        self.read.assert_not_called()
+        self.launch.assert_not_called()
 
     def test_empty(self):
         for command in ("show", "run"):
@@ -149,7 +159,7 @@ class SelectionTests(unittest.TestCase):
     def test_usage_errors(self):
         key = self.submit()
         for args in (["run", "--yes"], ["run", key, "--y"], ["show", key, "--yes"],
-                     ["interrupt"], ["interrupt", key, "--yes"], ["pending", "--yes"]):
+                     ["cancel"], ["interrupt"], ["interrupt", key, "--yes"], ["pending", "--yes"]):
             with self.assertRaises(SystemExit) as error:
                 cli.main(args)
             self.assertEqual(error.exception.code, 2)

@@ -110,6 +110,12 @@ its tasks from MCP but does not erase them.
    timestamps, exit_code and error. Call get_task_result with the same argument
    for those fields plus result. Neither returns instructions or root.
 
+Use `ruza cancel TASK_ID` or MCP `cancel_task` with `{"task_id":"..."}` while pending.
+Cancellation retains the record and returns task_id, status (`canceled`) and
+completed_at through MCP. If a claim wins first, cancellation fails and the
+process continues. Existing SQLite status constraints require manual upgrade
+if they exclude `canceled`.
+
 An atomic claim changes pending to running. A unique partial index permits
 one running task per checkout, including aliases. Linux directory locks also
 prevent concurrent execution and recovery. Zero exit with a valid

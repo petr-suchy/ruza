@@ -35,6 +35,53 @@ class QueueTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             tasks.lookup(self.key)
 
+    def test_cancel(self):
+        before = tasks.lookup(self.key)
+        result = tasks.cancel_task(self.key)
+        self.assertTrue(result["completed_at"])
+        self.assertEqual(tasks.lookup(self.key),
+                         dict(before, status="canceled", completed_at=result["completed_at"]))
+        self.assertFalse(tasks.pending())
+        for action in (tasks.claim, tasks.cancel_task):
+            with self.assertRaisesRegex(ValueError, "Task is not pending"):
+                action(self.key)
+
+    def test_cancel_unknown_or_unavailable(self):
+        with self.assertRaisesRegex(ValueError, "Unknown or unavailable task"):
+            tasks.cancel_task("unknown")
+        projects.registry_path().write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Unknown or unavailable task"):
+            tasks.cancel_task(self.key)
+        self.assertEqual(tasks.pending()[0]["task_id"], self.key)
+
+    def test_cancel_after_claim(self):
+        attempt = tasks.claim(self.key)
+        for status in ("running", "completed"):
+            if status == "completed":
+                tasks.finish(self.key, status, result="report", execution_id=attempt)
+            before = tasks.lookup(self.key)
+            with self.assertRaisesRegex(ValueError, "Task is not pending"):
+                tasks.cancel_task(self.key)
+            self.assertEqual(tasks.lookup(self.key), before)
+
+    def test_claim_cancel_race(self):
+        from threading import Barrier
+
+        start = Barrier(2)
+        def compete(action):
+            start.wait(timeout=5)
+            try:
+                action(self.key)
+            except ValueError as exc:
+                self.assertEqual(str(exc), "Task is not pending")
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            claimed, canceled = pool.map(compete, (tasks.claim, tasks.cancel_task))
+        self.assertNotEqual(claimed, canceled)
+        self.assertEqual(tasks.lookup(self.key)["status"], "running" if claimed else "canceled")
+
     def test_restart(self):
         script = "from ruza.tasks import lookup; print(lookup(%r)['task'])" % self.key
         self.assertEqual(subprocess.check_output([cli.sys.executable, "-c", script]), b"$(false)\n")

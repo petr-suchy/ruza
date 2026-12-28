@@ -135,7 +135,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 tools = await client.list_tools()
                 self.assertCountEqual([t.name for t in tools.tools], [
                     "ping", "get_computer_info", "get_system_status", "list_projects",
-                    "get_git_status", "get_git_diff", "submit_task", "get_task_status", "get_task_result"])
+                    "get_git_status", "get_git_diff", "submit_task", "cancel_task", "get_task_status", "get_task_result"])
 
                 async def call(name, **args):
                     result = await client.call_tool(name, args)
@@ -149,6 +149,10 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 with patch.dict("os.environ", HOME=str(home)):
                     projects.register("demo", root)
                 self.assertEqual(await call("list_projects"), {"projects": ["demo"]})
+                other = await call("submit_task", project="demo", task="discard")
+                self.assertEqual((await call("cancel_task", **other))["status"], "canceled")
+                self.assertEqual((await call("get_task_status", **other))["status"], "canceled")
+                self.assertTrue((await client.call_tool("cancel_task", other)).isError)
                 key = await call("submit_task", project="demo", task="review")
                 self.assertEqual((await call("get_task_status", **key))["status"], "pending")
                 self.assertIsNone((await call("get_task_result", **key))["result"])

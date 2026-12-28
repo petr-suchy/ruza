@@ -71,7 +71,7 @@ def database():
                 task_id TEXT PRIMARY KEY, project TEXT NOT NULL, root TEXT NOT NULL,
                 task TEXT NOT NULL, created_at TEXT NOT NULL, started_at TEXT,
                 completed_at TEXT, status TEXT NOT NULL CHECK(status IN
-                    ('pending','running','completed','failed','blocked')),
+                    ('pending','running','completed','failed','blocked','canceled')),
                 result TEXT, exit_code INTEGER, error TEXT, execution_id TEXT
             );
             CREATE UNIQUE INDEX IF NOT EXISTS running_project

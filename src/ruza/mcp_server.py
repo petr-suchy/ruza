@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from .projects import projects
-from .tasks import submit_task, get_task_status, get_task_result
+from .tasks import cancel_task, submit_task, get_task_status, get_task_result
 
 
 def ping() -> dict[str, Any]:
@@ -128,7 +128,7 @@ def main():
 
     server = FastMCP("Ruza")
     for tool in (ping, get_computer_info, get_system_status, list_projects,
-                 get_git_status, get_git_diff, submit_task, get_task_status, get_task_result):
+                 get_git_status, get_git_diff, submit_task, cancel_task, get_task_status, get_task_result):
         server.tool()(tool)
     server.run(transport="stdio")
 

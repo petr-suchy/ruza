@@ -3,7 +3,7 @@
 ## Unknown command or missing task
 
 The Linux-only queue replaces the clipboard commands. Windows is unsupported
-and unverified. Check `ruza --help` for pending, show, run and interrupt.
+and unverified. Check `ruza --help` for pending, show, run, interrupt and cancel.
 Existing `.ai` files stay private on disk and are never imported automatically.
 Follow [installation](installation.md) to submit reviewed work through MCP.
 

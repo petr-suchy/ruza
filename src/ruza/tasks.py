@@ -26,12 +26,29 @@ def submit_task(project: str, task: str) -> dict[str, Any]:
     return {"task_id": task_id}
 
 
-def lookup(task_id):
-    with database() as db:
-        row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+def _lookup(db, task_id):
+    row = db.execute("SELECT * FROM tasks WHERE task_id=?", (task_id,)).fetchone()
     if not row or projects().get(row["project"]) != row["root"]:
         raise ValueError("Unknown or unavailable task")
     return dict(row)
+
+
+def lookup(task_id):
+    with database() as db:
+        return _lookup(db, task_id)
+
+
+def cancel_task(task_id: str) -> dict[str, Any]:
+    """Cancel a pending task and retain its history. Running tasks are rejected."""
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        _lookup(db, task_id)
+        completed_at = now()
+        changed = db.execute("""UPDATE tasks SET status='canceled',completed_at=?
+                                WHERE task_id=? AND status='pending'""", (completed_at, task_id))
+        if not changed.rowcount:
+            raise ValueError("Task is not pending")
+    return {"task_id": task_id, "status": "canceled", "completed_at": completed_at}
 
 
 def get_task_result(task_id: str) -> dict[str, Any]:

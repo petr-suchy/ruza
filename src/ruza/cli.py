@@ -128,6 +128,10 @@ def queue_command(args):
         for row in tasks.pending():
             print(*map(safe, row))
         return
+    if args.command == "cancel":
+        tasks.cancel_task(args.task_id)
+        print("Canceled task", safe(args.task_id))
+        return
     if args.command == "interrupt":
         row = tasks.lookup(args.task_id)
         with project_lock(row["root"]):
@@ -164,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("task_id", nargs="?")
     run.add_argument("--yes", action="store_true", help="Authorize an explicit task ID without prompting")
     commands.add_parser("interrupt", help="Mark a stopped run blocked").add_argument("task_id")
+    commands.add_parser("cancel", help="Cancel a pending task").add_argument("task_id")
     args = parser.parse_args(argv)
     if args.command == "run" and args.yes and not args.task_id:
         run.error("--yes requires an explicit task ID")
