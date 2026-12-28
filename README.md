@@ -9,7 +9,9 @@ Only a local operator can authorize execution. Windows is unsupported and unveri
 
 ## Review and run a task
 
-Use the same host, account and HOME for the MCP server and CLI. Submit
+Use the same host, account and HOME for the MCP server and CLI. Register each
+trusted checkout with `ruza register NAME DIRECTORY`, for example
+`ruza register demo /srv/projects/demo`. Submit
 instructions through MCP with `submit_task`. Use `ruza show` to review or
 `ruza run` to review and authorize. Each command selects independently.
 With no available pending tasks the command prints a message and exits

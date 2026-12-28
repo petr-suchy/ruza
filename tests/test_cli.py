@@ -22,7 +22,28 @@ class QueueCliTests(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as exc:
             cli.main(["--help"])
         self.assertEqual(exc.exception.code, 0)
-        self.assertIn("{pending,show,run,interrupt,cancel}", output.getvalue())
+        self.assertIn("{pending,show,run,interrupt,cancel,register}", output.getvalue())
+
+    def test_register_help(self):
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exc:
+            cli.main(["register", "-h"])
+        self.assertEqual(exc.exception.code, 0)
+        self.assertIn("NAME DIRECTORY", output.getvalue())
+
+    def test_register(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", HOME=home):
+            root = Path(home) / "repo"
+            root.mkdir()
+            self.assertEqual(cli.main(["register", "demo", str(root)]), 0)
+            self.assertEqual(projects.projects(), {"demo": str(root.resolve())})
+            self.assertFalse((projects.registry_path().parent / "tasks.sqlite3").exists())
+
+    def test_register_invalid_name(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", HOME=home):
+            with redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(cli.main(["register", "bad name", home]), 1)
+            self.assertIn("Use letters, digits, underscores or hyphens", error.getvalue())
+            self.assertFalse(projects.registry_path().exists())
 
     def test_jsonl_only(self):
         with patch("shutil.which", return_value="/bin/codex"):

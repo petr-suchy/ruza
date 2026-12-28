@@ -17,12 +17,13 @@ python3 -m venv "$HOME/ruza-env"
 source "$HOME/ruza-env/bin/activate"
 python -m pip install '.[mcp]'
 python -m unittest discover -s tests -v
-ruza-register demo /srv/projects/demo
+ruza register demo /srv/projects/demo
 command -v ruza-mcp
 ```
 
 Replace the example path with an approved checkout root. Registration stores
 the resolved directory under its name in `~/.config/ruza/projects.json`.
+The legacy `ruza-register NAME DIRECTORY` command remains supported.
 To revoke access, remove that JSON entry locally. Changes apply on the next
 request. Avoid concurrent registry edits.
 

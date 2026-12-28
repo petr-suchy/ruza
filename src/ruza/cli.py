@@ -7,7 +7,7 @@ import shutil
 import sqlite3
 import sys
 
-from . import tasks, worker
+from . import projects, tasks, worker
 
 
 class RuzaError(Exception):
@@ -160,7 +160,7 @@ def queue_command(args):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Review and authorize Linux SQLite queue tasks.")
+    parser = argparse.ArgumentParser(description="Register projects and authorize Linux SQLite queue tasks.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("pending", help="List tasks awaiting approval")
     commands.add_parser("show", help="Review instructions").add_argument("task_id", nargs="?")
@@ -169,11 +169,19 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--yes", action="store_true", help="Authorize an explicit task ID without prompting")
     commands.add_parser("interrupt", help="Mark a stopped run blocked").add_argument("task_id")
     commands.add_parser("cancel", help="Cancel a pending task").add_argument("task_id")
+    register = commands.add_parser(
+        "register", help="Register a local project", description="Register a local project for Ruza MCP."
+    )
+    register.add_argument("name", metavar="NAME", help="Project name")
+    register.add_argument("directory", metavar="DIRECTORY", help="Path to the checkout")
     args = parser.parse_args(argv)
     if args.command == "run" and args.yes and not args.task_id:
         run.error("--yes requires an explicit task ID")
     try:
-        queue_command(args)
+        if args.command == "register":
+            projects.register(args.name, args.directory)
+        else:
+            queue_command(args)
     except (RuzaError, OSError, ValueError, sqlite3.Error) as exc:
         print(f"ruza: {safe(str(exc))}", file=sys.stderr)
         return 1
