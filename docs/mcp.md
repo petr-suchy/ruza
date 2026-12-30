@@ -40,9 +40,15 @@ returns names. get_git_status returns porcelain codes and paths. get_git_diff
 returns up to 100,000 patch characters and a truncation flag. Pass staged=true
 for index changes. Untracked contents and submodule changes are excluded.
 
+`list_project_files(project)` returns committed paths in `files`.
+`read_project_file(project, path)` returns `path` and `content` for a literal
+repository-relative regular UTF-8 text file. Both use HEAD and ignore staged
+and working-tree changes. Symlinks and submodules are listed but cannot be
+read. Oversized listings and files fail at the Git output limit.
+
 ## Access and limitations
 
-Only register projects whose filenames and tracked changes may be disclosed
+Only register projects whose filenames, committed contents and tracked changes may be disclosed
 to the client. Patches can contain secrets. There is no redaction. The server
 accepts project names only and exposes no registration or execution tool.
 It uses a temporary Git directory to bypass local config and hooks. This can

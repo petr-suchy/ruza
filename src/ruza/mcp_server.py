@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import selectors
 import subprocess
 import time
@@ -55,7 +56,7 @@ GIT_TIMEOUT = 10
 OUTPUT_LIMIT = 400_000
 
 
-def _capture(command, root, env, allow_partial):
+def _capture(command, root, env, allow_partial, *, errors="replace"):
     deadline = time.monotonic() + GIT_TIMEOUT
     data = bytearray()
     with selectors.DefaultSelector() as selector, subprocess.Popen(
@@ -81,7 +82,7 @@ def _capture(command, root, env, allow_partial):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    return data.decode("utf-8", errors="replace")
+    return data.decode("utf-8", errors=errors)
 
 
 def _read(project, *args):
@@ -102,9 +103,12 @@ def _read(project, *args):
                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1",
                    "GIT_OPTIONAL_LOCKS": "0", "GIT_INDEX_FILE": str(git / "index"),
                    "GIT_DIR": directory, "GIT_WORK_TREE": str(root)}
-            command = ["/usr/bin/git", "--no-pager", "--no-optional-locks",
-                       *args, "--ignore-submodules=all", "--"]
-            return _capture(command, root, env, args[0] == "diff")
+            command = ["/usr/bin/git", "--no-pager", "--no-optional-locks", *args]
+            if args[0] in ("status", "diff"):
+                command.extend(["--ignore-submodules=all", "--"])
+                return _capture(command, root, env, args[0] == "diff")
+            env.update(GIT_LITERAL_PATHSPECS="1", GIT_NO_REPLACE_OBJECTS="1")
+            return _capture(command, root, env, False, errors="strict")
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Unknown, unavailable or unsupported project") from None
 
@@ -123,12 +127,37 @@ def get_git_diff(project: str, staged: bool = False) -> dict[str, Any]:
     return {"staged": staged, "patch": patch[:100000], "truncated": len(patch) > 100000}
 
 
+def list_project_files(project: str) -> dict[str, Any]:
+    """List committed paths at HEAD for a registered project."""
+    names = _read(project, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    return {"files": names.split("\0")[:-1]}
+
+
+def read_project_file(project: str, path: str) -> dict[str, Any]:
+    """Read a regular UTF-8 text file at HEAD by literal project-relative path."""
+    if (not isinstance(path, str) or re.match(r"^[A-Za-z]:", path)
+            or "\\" in path or "\0" in path
+            or any(part in ("", ".", "..") for part in path.split("/"))):
+        raise ValueError("Invalid project path")
+    path.encode("utf-8")
+    entry = _read(project, "ls-tree", "-z", "HEAD", "--", path)
+    header, _, name = entry.partition("\t")
+    match = re.fullmatch(r"100(?:644|755) blob ([0-9a-f]{40}|[0-9a-f]{64})", header)
+    if not match or name != path + "\0":
+        raise ValueError("Expected a regular file at HEAD")
+    content = _read(project, "cat-file", "blob", match.group(1))
+    if re.search(r"[\x00-\x08\x0e-\x1f\x7f]", content):
+        raise ValueError("Expected a text file")
+    return {"path": path, "content": content}
+
+
 def main():
     from mcp.server.fastmcp import FastMCP
 
     server = FastMCP("Ruza")
     for tool in (ping, get_computer_info, get_system_status, list_projects,
-                 get_git_status, get_git_diff, submit_task, cancel_task, get_task_status, get_task_result):
+                 get_git_status, get_git_diff, list_project_files, read_project_file,
+                 submit_task, cancel_task, get_task_status, get_task_result):
         server.tool()(tool)
     server.run(transport="stdio")
 

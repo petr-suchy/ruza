@@ -46,6 +46,51 @@ class ProjectTests(unittest.TestCase):
                  "commit", "-qm", "initial")
         self.assertEqual(server.get_git_diff("demo", True)["patch"], "")
 
+    def commit_files(self):
+        self.git("add", "-A")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "files")
+
+    def test_head_files(self):
+        (self.root / "dir").mkdir()
+        paths = ["--help", "dir/a *\n", "dir/a b", "é"]
+        for path in paths:
+            (self.root / path).write_text(path)
+        self.commit_files()
+        (self.root / "é").unlink()
+        (self.root / "--help").write_text("changed")
+        self.git("add", "-A")
+        (self.root / "extra").touch()
+        self.assertEqual(server.list_project_files("demo")["files"], paths)
+        for path in paths:
+            self.assertEqual(server.read_project_file("demo", path),
+                             {"path": path, "content": path})
+
+    def test_head_boundaries(self):
+        (self.root / "dir").mkdir()
+        (self.root / "dir/file").write_text("x" * 200)
+        (self.root / "link").symlink_to("dir/file")
+        (self.root / "binary").write_bytes(b"a\0b")
+        (self.root / "invalid").write_bytes(b"\xff")
+        self.commit_files()
+        self.git("update-index", "--add", "--cacheinfo", "160000", "1" * 40, "module")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-qm", "gitlink")
+        for path in ("", ".", "../file", "dir/../link", "dir//file", "./dir/file",
+                     "/etc/passwd", "C:\\file", "dir/file/", "dir", "link", "module",
+                     "binary", "invalid", "dir/*", ":(glob)**", "dir/file\0", "missing"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                server.read_project_file("demo", path)
+        for attr, value in (("OUTPUT_LIMIT", 100), ("GIT_TIMEOUT", 0)):
+            with patch.object(server, attr, value), self.assertRaises(ValueError):
+                server.read_project_file("demo", "dir/file")
+        with patch.object(server, "OUTPUT_LIMIT", 2), self.assertRaises(ValueError):
+            server.list_project_files("demo")
+        with self.assertRaises(ValueError):
+            server.list_project_files(str(self.root))
+        with self.assertRaises(ValueError):
+            server.read_project_file("unknown", "dir/file")
+
     def test_boundary(self):
         child = self.root / "child"
         child.mkdir()
@@ -135,7 +180,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 tools = await client.list_tools()
                 self.assertCountEqual([t.name for t in tools.tools], [
                     "ping", "get_computer_info", "get_system_status", "list_projects",
-                    "get_git_status", "get_git_diff", "submit_task", "cancel_task", "get_task_status", "get_task_result"])
+                    "get_git_status", "get_git_diff", "list_project_files", "read_project_file",
+                    "submit_task", "cancel_task", "get_task_status", "get_task_result"])
 
                 async def call(name, **args):
                     result = await client.call_tool(name, args)
